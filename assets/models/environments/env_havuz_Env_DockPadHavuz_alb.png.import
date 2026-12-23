@@ -1,0 +1,37 @@
+[remap]
+
+importer="texture"
+type="CompressedTexture2D"
+uid="uid://e77nm7t7vff5"
+path="res://.godot/imported/env_havuz_Env_DockPadHavuz_alb.png-790737238fe0548e5bde5d8ed8273ebe.ctex"
+metadata={
+"vram_texture": false
+}
+generator_parameters={
+"md5": "c7a8228949ede394f3b9d43f742a839b"
+}
+
+[deps]
+
+source_file="res://assets/models/environments/env_havuz_Env_DockPadHavuz_alb.png"
+dest_files=["res://.godot/imported/env_havuz_Env_DockPadHavuz_alb.png-790737238fe0548e5bde5d8ed8273ebe.ctex"]
+
+[params]
+
+compress/mode=0
+compress/high_quality=false
+compress/lossy_quality=0.7
+compress/hdr_compression=1
+compress/normal_map=0
+compress/channel_pack=0
+mipmaps/generate=true
+mipmaps/limit=-1
+roughness/mode=0
+roughness/src_normal=""
+process/fix_alpha_border=true
+process/premult_alpha=false
+process/normal_map_invert_y=false
+process/hdr_as_srgb=false
+process/hdr_clamp_exposure=false
+process/size_limit=0
+detect_3d/compress_to=1

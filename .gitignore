@@ -1,0 +1,58 @@
+# Godot 4 cache & local editor data
+.godot/
+*.translation
+
+# Local tools & binaries (keep only Blender Python generator scripts and .gdignore)
+tools/*
+!tools/.gdignore
+!tools/blender/
+tools/blender/*
+!tools/blender/*.py
+
+# Compiled exports & build artifacts (publish binaries via GitHub Releases)
+*.exe
+*.pck
+*.dll
+*.so
+*.dylib
+*.apk
+*.aab
+*.ipa
+*.dmg
+build/
+builds/
+export/
+exports/
+dist/
+
+# Raw 3D authoring files & GPU caches
+*.blend
+*.blend1
+*.blend2
+*.db
+optix7cache.db
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Logs, temp files, backups
+*.tmp
+*.log
+*.bak
+*.swp
+
+# Local-only scripts & secrets
+telegram_bridge.py
+.env
+.env.*
+*.secret
+
+# OS & editor metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/

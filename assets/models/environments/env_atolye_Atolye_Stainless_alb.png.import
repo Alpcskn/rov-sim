@@ -1,0 +1,37 @@
+[remap]
+
+importer="texture"
+type="CompressedTexture2D"
+uid="uid://dp7qwg5d62f5r"
+path="res://.godot/imported/env_atolye_Atolye_Stainless_alb.png-f02db2bde134f940da5cf82d96c2f4ff.ctex"
+metadata={
+"vram_texture": false
+}
+generator_parameters={
+"md5": "f9b51533b99b781d23d1d90733ae020a"
+}
+
+[deps]
+
+source_file="res://assets/models/environments/env_atolye_Atolye_Stainless_alb.png"
+dest_files=["res://.godot/imported/env_atolye_Atolye_Stainless_alb.png-f02db2bde134f940da5cf82d96c2f4ff.ctex"]
+
+[params]
+
+compress/mode=0
+compress/high_quality=false
+compress/lossy_quality=0.7
+compress/hdr_compression=1
+compress/normal_map=0
+compress/channel_pack=0
+mipmaps/generate=true
+mipmaps/limit=-1
+roughness/mode=0
+roughness/src_normal=""
+process/fix_alpha_border=true
+process/premult_alpha=false
+process/normal_map_invert_y=false
+process/hdr_as_srgb=false
+process/hdr_clamp_exposure=false
+process/size_limit=0
+detect_3d/compress_to=1

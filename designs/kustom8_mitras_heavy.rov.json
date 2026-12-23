@@ -1,0 +1,98 @@
+{
+	"format": "rovlab_v3",
+	"design_name": "KUSTOM-8 MITRAS (CAD + ArduSub)",
+	"variant_id": "custom_cad",
+	"chassis_type": "cad",
+	"cad_file_path": "res://sample_cad/kustom8_mitras_full_montaj.step",
+	"unit_scale": -1.0,
+	"detected_unit_scale": 0.001,
+	"z_up_to_y_up": false,
+	"auto_center": true,
+	"cad_orientation": {
+		"bow_axis": "-Z",
+		"up_axis": "+Y"
+	},
+	"cad_optimization": {
+		"hide_fasteners": true,
+		"hide_motor_internals": true,
+		"hide_enclosed_internals": true,
+		"transparent_acrylic_tube": true,
+		"simplified_collider": true,
+		"part_overrides": {}
+	},
+	"thruster_clusters": [],
+	"ardusub_software": {
+		"mixer_mode": "custom_ardusub",
+		"source_firmware": "",
+		"source_param": "",
+		"firmware_version": "ArduSub V4.5.2 (ROVLab Verified)",
+		"board_name": "Pixhawk1 / fmuv3",
+		"frame_config": 7,
+		"frame_name": "CUSTOM (Kustom-8 Mitras Optimize)",
+		"servo_functions": {"1": 33, "2": 34, "3": 35, "4": 36, "5": 37, "6": 38, "7": 39, "8": 40},
+		"servo_reversed": {},
+		"mot_directions": {"1": 1, "2": 1, "3": 1, "4": 1, "5": 1, "6": 1, "7": 1, "8": 1},
+		"motor_matrix_nx6": [
+			[0.0, 0.0, -1.0, 0.0, 1.0, -1.0],
+			[0.0, 0.0, 1.0, 0.0, 1.0, 1.0],
+			[0.0, 0.0, -1.0, 0.0, 1.0, 1.0],
+			[0.0, 0.0, 1.0, 0.0, 1.0, -1.0],
+			[-1.0, 1.0, 0.0, 1.0, 0.0, 0.0],
+			[1.0, 1.0, 0.0, 1.0, 0.0, 0.0],
+			[-1.0, -1.0, 0.0, 1.0, 0.0, 0.0],
+			[1.0, -1.0, 0.0, 1.0, 0.0, 0.0]
+		],
+		"imported_params": {
+			"FRAME_CONFIG": 7,
+			"BATT_CAPACITY": 20000,
+			"FS_LEAK_ENABLE": 1
+		}
+	},
+	"hull_color": [0.78, 0.11, 0.14, 1.0],
+	"accent_color": [0.10, 0.96, 0.46, 1.0],
+	"hull_size_hint": [0.52, 0.23, 0.47],
+	"dry_mass_kg": 15.8,
+	"displaced_volume_liters": 15.75,
+	"water_density": 1025.0,
+	"cog_offset": [0.0, -0.025, 0.0],
+	"cob_offset": [0.0, 0.042, 0.0],
+	"cod_offset": [0.0, 0.01, 0.0],
+	"inertia_override": [0.0, 0.0, 0.0],
+	"crush_depth_m": 150.0,
+	"foam_compressibility": 0.00035,
+	"drag_linear": [14.0, 16.5, 8.2],
+	"drag_quad": [45.0, 56.0, 26.0],
+	"drag_angular": [4.0, 3.2, 4.0],
+	"added_mass_ratio": 0.35,
+	"added_mass_linear": [7.2, 9.0, 4.0],
+	"added_mass_angular": [0.38, 0.32, 0.30],
+	"lift_coeff": 16.0,
+	"has_gripper": false,
+	"has_sonar": true,
+	"has_dvl": true,
+	"battery_capacity_ah": 20.0,
+	"battery_voltage_nominal": 14.8,
+	"tether_enabled": true,
+	"pid_gains": {
+		"att_p": 1.65, "att_d": 0.46, "yaw_p": 1.28, "yaw_d": 0.44,
+		"depth_p": 1.38, "depth_i": 0.42, "depth_d": 0.92,
+		"pos_p": 1.18, "pos_i": 0.44, "pos_d": 1.06
+	},
+	"thrusters": [
+		{"name": "M1 Mitras Ön-Sağ", "model": "MITRAS", "position": [0.195, -0.01, -0.17], "rotation_deg": [0.0, 45.0, 0.0], "max_thrust_fwd_kgf": 6.2, "max_thrust_rev_kgf": 4.8, "max_current_a": 28.0, "exit_vel_mps": 4.9, "spin_dir": 1, "reversed": false, "failed": false, "from_cad_cluster": true, "cad_propeller_part": "Mitras_Motor_1/Mitras_Thruster_Assy/Pervane"},
+		{"name": "M2 Mitras Ön-Sol", "model": "MITRAS", "position": [-0.195, -0.01, -0.17], "rotation_deg": [0.0, -45.0, 0.0], "max_thrust_fwd_kgf": 6.2, "max_thrust_rev_kgf": 4.8, "max_current_a": 28.0, "exit_vel_mps": 4.9, "spin_dir": -1, "reversed": false, "failed": false, "from_cad_cluster": true, "cad_propeller_part": "Mitras_Motor_2/Mitras_Thruster_Assy/Pervane"},
+		{"name": "M3 Mitras Arka-Sağ", "model": "MITRAS", "position": [0.195, -0.01, 0.17], "rotation_deg": [0.0, -45.0, 0.0], "max_thrust_fwd_kgf": 6.2, "max_thrust_rev_kgf": 4.8, "max_current_a": 28.0, "exit_vel_mps": 4.9, "spin_dir": 1, "reversed": false, "failed": false, "from_cad_cluster": true, "cad_propeller_part": "Mitras_Motor_3/Mitras_Thruster_Assy/Pervane"},
+		{"name": "M4 Mitras Arka-Sol", "model": "MITRAS", "position": [-0.195, -0.01, 0.17], "rotation_deg": [0.0, 45.0, 0.0], "max_thrust_fwd_kgf": 6.2, "max_thrust_rev_kgf": 4.8, "max_current_a": 28.0, "exit_vel_mps": 4.9, "spin_dir": -1, "reversed": false, "failed": false, "from_cad_cluster": true, "cad_propeller_part": "Mitras_Motor_4/Mitras_Thruster_Assy/Pervane"},
+		{"name": "M5 Mitras Ön-Sağ Dikey", "model": "MITRAS", "position": [0.118, 0.056, -0.12], "rotation_deg": [90.0, 0.0, 0.0], "max_thrust_fwd_kgf": 6.2, "max_thrust_rev_kgf": 4.8, "max_current_a": 28.0, "exit_vel_mps": 4.9, "spin_dir": 1, "reversed": false, "failed": false, "from_cad_cluster": true, "cad_propeller_part": "Mitras_Motor_5/Mitras_Thruster_Assy/Pervane"},
+		{"name": "M6 Mitras Ön-Sol Dikey", "model": "MITRAS", "position": [-0.118, 0.056, -0.12], "rotation_deg": [90.0, 0.0, 0.0], "max_thrust_fwd_kgf": 6.2, "max_thrust_rev_kgf": 4.8, "max_current_a": 28.0, "exit_vel_mps": 4.9, "spin_dir": -1, "reversed": false, "failed": false, "from_cad_cluster": true, "cad_propeller_part": "Mitras_Motor_6/Mitras_Thruster_Assy/Pervane"},
+		{"name": "M7 Mitras Arka-Sağ Dikey", "model": "MITRAS", "position": [0.118, 0.056, 0.12], "rotation_deg": [90.0, 0.0, 0.0], "max_thrust_fwd_kgf": 6.2, "max_thrust_rev_kgf": 4.8, "max_current_a": 28.0, "exit_vel_mps": 4.9, "spin_dir": -1, "reversed": false, "failed": false, "from_cad_cluster": true, "cad_propeller_part": "Mitras_Motor_7/Mitras_Thruster_Assy/Pervane"},
+		{"name": "M8 Mitras Arka-Sol Dikey", "model": "MITRAS", "position": [-0.118, 0.056, 0.12], "rotation_deg": [90.0, 0.0, 0.0], "max_thrust_fwd_kgf": 6.2, "max_thrust_rev_kgf": 4.8, "max_current_a": 28.0, "exit_vel_mps": 4.9, "spin_dir": 1, "reversed": false, "failed": false, "from_cad_cluster": true, "cad_propeller_part": "Mitras_Motor_8/Mitras_Thruster_Assy/Pervane"}
+	],
+	"cameras": [
+		{"name": "FPV_KAMERA_MODUL", "position": [0.0, 0.018, -0.198], "tilt_deg": -5.0, "fov": 96.0}
+	],
+	"lights": [
+		{"name": "Sol Lumen LED", "position": [-0.14, 0.04, -0.20], "rotation_deg": [-6.0, 6.0, 0.0], "lumens": 2200.0, "range": 28.0, "angle_deg": 48.0, "enabled": true},
+		{"name": "Sağ Lumen LED", "position": [0.14, 0.04, -0.20], "rotation_deg": [-6.0, -6.0, 0.0], "lumens": 2200.0, "range": 28.0, "angle_deg": 48.0, "enabled": true}
+	]
+}

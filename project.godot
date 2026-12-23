@@ -1,0 +1,42 @@
+; Engine configuration file.
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
+;
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
+
+config_version=5
+
+[application]
+
+config/name="ROVLab — Sualtı ROV Simülatörü"
+config/description="Üretim öncesi 3D CAD ROV tasarım, hidrostatik denge analizi ve sualtı sürüş simülasyonu."
+run/main_scene="res://scenes/workshop_scene.tscn"
+config/features=PackedStringArray("4.3", "Forward Plus")
+
+[autoload]
+
+GameSession="*res://scripts/core/game_session.gd"
+SceneManager="*res://scripts/core/scene_manager.gd"
+InputController="*res://scripts/core/input_controller.gd"
+ROVAudio="*res://scripts/audio/rov_audio.gd"
+MAVLinkBridge="*res://scripts/network/mavlink_bridge.gd"
+SITLJSONBridge="*res://scripts/network/sitl_json_bridge.gd"
+
+[display]
+
+window/size/viewport_width=1600
+window/size/viewport_height=920
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+
+[physics]
+
+common/physics_ticks_per_second=120
+3d/default_gravity=9.80665
+
+[rendering]
+
+environment/defaults/default_clear_color=Color(0.46, 0.5, 0.51, 1)
+anti_aliasing/quality/msaa_3d=2

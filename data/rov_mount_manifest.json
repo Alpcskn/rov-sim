@@ -1,0 +1,1620 @@
+{
+  "kobra6_mitras_std": {
+    "label": "KOBRA-6 (6x Mitras)",
+    "skid_y_bot": -0.136,
+    "subskid_y_bot": -0.234,
+    "slots": {
+      "Slot_FrontTool": {
+        "pos": [
+          0.0,
+          -0.07,
+          -0.154
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "PayloadTray_Fwd",
+        "adapter_glb": null,
+        "fasteners": "4x M4 SHCS (26x44 mm, z=-0.178/-0.222)",
+        "compatible": [
+          "acc_newton_gripper",
+          "acc_rope_cutter",
+          "acc_cleaning_brush",
+          "acc_thermal_probe",
+          "acc_lift_bag_dispenser"
+        ],
+        "notes": "Tum 5 on arac kendi alt RailClamp ayagiyla dogrudan PayloadTray_Fwd uzerine oturur."
+      },
+      "Slot_HeavyArm": {
+        "pos": [
+          0.0,
+          -0.058,
+          -0.225
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "PayloadTray_Fwd",
+        "adapter_glb": "adp_heavy_arm_lbracket.glb",
+        "adapter_pos": [
+          0.0,
+          -0.058,
+          -0.225
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "4x M5 flans + 4x M4 PayloadTray_Fwd",
+        "compatible": [
+          "acc_heavy_arm_5dof"
+        ],
+        "notes": "Ayni PayloadTray_Fwd deliklerine 90 deg bayrakli CNC L-braketle baglanir; kubbeden 32 mm onde."
+      },
+      "Slot_Ping360": {
+        "pos": [
+          0.0,
+          0.101,
+          -0.118
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "Ping360_MountPad",
+        "blank_cap": "Ping360_BlankCap",
+        "adapter_glb": null,
+        "fasteners": "4x M3 SHCS (r=27.5 mm dairesel)",
+        "compatible": [
+          "acc_ping360_sonar"
+        ],
+        "notes": "Ø68 mm CNC ped; SonarHead y=0.153 m (kopuk tepe 0.139 m uzerinde 360 deg acik tarama)."
+      },
+      "Slot_DVL": {
+        "pos": [
+          0.0,
+          -0.101,
+          0.232
+        ],
+        "rot_deg": [
+          0.0,
+          180.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "Crossbar_RearBot",
+        "adapter_glb": "adp_dvl_bar16_kobra6.glb",
+        "adapter_pos": [
+          0.0,
+          -0.12,
+          0.19
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "2x Ø16 mm ayrık kelepce + 4x M3 DVL",
+        "compatible": [
+          "acc_dvl_a50"
+        ],
+        "notes": "Arka alt travers uzerinden sarkan CNC kopru; alt yuz y=-0.129 m (kizak altindan 7 mm yukarida). 180 deg Y donuk, kablo one bakar."
+      },
+      "Slot_Ping1D": {
+        "pos": [
+          -0.102,
+          -0.083,
+          -0.156
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "Crossbar_FwdBot",
+        "adapter_glb": "adp_ping1d_bar16_fwd.glb",
+        "adapter_pos": [
+          -0.102,
+          -0.12,
+          -0.19
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "1x Ø16 mm ayrık kelepce + 4x M3",
+        "compatible": [
+          "acc_ping1d_altimeter"
+        ],
+        "notes": "On alt traversin ic-sol tarafinda L-braket; taban y=-0.130 m (kizaktan 6 mm yukarida, govde zirhi icinde)."
+      },
+      "Slot_ScalingLasers": {
+        "pos": [
+          0.0,
+          0.056,
+          -0.234
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "BowGuard_UpperBar",
+        "adapter_glb": "adp_laser_bar15.glb",
+        "adapter_pos": [
+          0.0,
+          0.085,
+          -0.234
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "1x Ø14.4 mm bar kelepcesi + 2x M3",
+        "compatible": [
+          "acc_scaling_lasers"
+        ],
+        "notes": "Iki Lumen LED arasinda (x=±0.050 m) kubbe onunde 41 mm acikta."
+      },
+      "Slot_AuxCam_Rear": {
+        "pos": [
+          0.0,
+          0.124,
+          0.194
+        ],
+        "rot_deg": [
+          0.0,
+          180.0,
+          180.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "DorsalSpine",
+        "adapter_glb": "adp_auxcam_rear_kobra6.glb",
+        "adapter_pos": [
+          0.0,
+          0.0915,
+          0.194
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "2x M4 DorsalSpine + 2x M3 kamera U-catal",
+        "compatible": [
+          "acc_aux_fixed_camera"
+        ],
+        "notes": "TetherGantry uzerinde dikey CNC ayak (ters U-catal, 180 deg arkaya/tether'a bakar)."
+      },
+      "Slot_AuxCam_Down": {
+        "pos": [
+          0.102,
+          -0.096,
+          0.156
+        ],
+        "rot_deg": [
+          -90.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "Crossbar_RearBot",
+        "adapter_glb": "adp_auxcam_bar16_aft.glb",
+        "adapter_pos": [
+          0.102,
+          -0.12,
+          0.19
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "1x Ø16 mm kelepce + 2x M3",
+        "compatible": [
+          "acc_aux_fixed_camera"
+        ],
+        "notes": "Arka alt traversin ic-sag tarafinda; dogrudan asagi (-90 deg) zemin taramasi."
+      },
+      "Slot_AuxCam_Fwd": {
+        "pos": [
+          0.102,
+          -0.09,
+          -0.168
+        ],
+        "rot_deg": [
+          0.0,
+          18.0,
+          180.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "Crossbar_FwdBot",
+        "adapter_glb": "adp_auxcam_bar16_fwd.glb",
+        "adapter_pos": [
+          0.102,
+          -0.12,
+          -0.19
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "1x Ø16 mm kelepce + 2x M3",
+        "compatible": [
+          "acc_aux_fixed_camera"
+        ],
+        "notes": "On-sag kiskac yakin cekim kamerasi (GrabAnchor'a 18 deg ice donuk)."
+      },
+      "Slot_AuxLED_L": {
+        "pos": [
+          -0.14,
+          0.037,
+          -0.222
+        ],
+        "rot_deg": [
+          0.0,
+          14.0,
+          0.0
+        ],
+        "mount_kind": "accessory_integrated",
+        "host_part": "BowGuard_UpperBar",
+        "adapter_glb": null,
+        "fasteners": "LumenLightPod dahili BarClamp_16 (Ø17 mm)",
+        "compatible": [
+          "acc_lumen_led"
+        ],
+        "notes": "Fenerin kendi ust kelepcesiyle dogrudan on koruma barinin dis omzuna takilir."
+      },
+      "Slot_AuxLED_R": {
+        "pos": [
+          0.14,
+          0.037,
+          -0.222
+        ],
+        "rot_deg": [
+          0.0,
+          -14.0,
+          0.0
+        ],
+        "mount_kind": "accessory_integrated",
+        "host_part": "BowGuard_UpperBar",
+        "adapter_glb": null,
+        "fasteners": "LumenLightPod dahili BarClamp_16 (Ø17 mm)",
+        "compatible": [
+          "acc_lumen_led"
+        ],
+        "notes": "Fenerin kendi ust kelepcesiyle dogrudan on koruma barinin dis omzuna takilir."
+      },
+      "Slot_AuxBattery": {
+        "pos": [
+          0.0,
+          -0.13025,
+          0.008
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "BellyPlate + SkidRunner_L/R",
+        "adapter_glb": "adp_subskid_kobra6.glb",
+        "adapter_pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "4x M4 BellyPlate + 6x M4 sok-tak Payload Sub-Skid",
+        "compatible": [
+          "acc_aux_battery_tube"
+        ],
+        "notes": "Sifir yalpalamali merkez montaj (x=0). Sok-tak 98 mm alt kizak (y=-0.234 m) bataryayi zeminden 12.7 mm korur."
+      },
+      "Slot_Ballast_FL": {
+        "pos": [
+          -0.144,
+          -0.118,
+          -0.128
+        ],
+        "rot_deg": [
+          0,
+          0,
+          0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "BallastRail_Port",
+        "adapter_glb": null,
+        "fasteners": "2x M4 (z=±14 mm)",
+        "compatible": [
+          "acc_ballast_weight"
+        ]
+      },
+      "Slot_Ballast_FR": {
+        "pos": [
+          0.144,
+          -0.118,
+          -0.128
+        ],
+        "rot_deg": [
+          0,
+          0,
+          0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "BallastRail_Stbd",
+        "adapter_glb": null,
+        "fasteners": "2x M4 (z=±14 mm)",
+        "compatible": [
+          "acc_ballast_weight"
+        ]
+      },
+      "Slot_Ballast_AL": {
+        "pos": [
+          -0.144,
+          -0.118,
+          0.128
+        ],
+        "rot_deg": [
+          0,
+          0,
+          0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "BallastRail_Port",
+        "adapter_glb": null,
+        "fasteners": "2x M4 (z=±14 mm)",
+        "compatible": [
+          "acc_ballast_weight"
+        ]
+      },
+      "Slot_Ballast_AR": {
+        "pos": [
+          0.144,
+          -0.118,
+          0.128
+        ],
+        "rot_deg": [
+          0,
+          0,
+          0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "BallastRail_Stbd",
+        "adapter_glb": null,
+        "fasteners": "2x M4 (z=±14 mm)",
+        "compatible": [
+          "acc_ballast_weight"
+        ]
+      }
+    }
+  },
+  "anakonda8_mitras": {
+    "label": "ANAKONDA-8 (8x Mitras)",
+    "skid_y_bot": -0.138,
+    "subskid_y_bot": -0.236,
+    "slots": {
+      "Slot_FrontTool": {
+        "pos": [
+          0.0,
+          -0.0705,
+          -0.168
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "PayloadTray_Fwd",
+        "adapter_glb": null,
+        "fasteners": "4x M4 SHCS (26x44 mm, z=-0.192/-0.236)",
+        "compatible": [
+          "acc_newton_gripper",
+          "acc_rope_cutter",
+          "acc_cleaning_brush",
+          "acc_thermal_probe",
+          "acc_lift_bag_dispenser"
+        ]
+      },
+      "Slot_HeavyArm": {
+        "pos": [
+          0.0,
+          -0.0585,
+          -0.239
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "PayloadTray_Fwd",
+        "adapter_glb": "adp_heavy_arm_lbracket.glb",
+        "adapter_pos": [
+          0.0,
+          -0.0585,
+          -0.239
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "4x M5 flans + 4x M4 PayloadTray_Fwd",
+        "compatible": [
+          "acc_heavy_arm_5dof"
+        ]
+      },
+      "Slot_Ping360": {
+        "pos": [
+          0.0,
+          0.101,
+          -0.132
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "Ping360_MountPad",
+        "blank_cap": "Ping360_BlankCap",
+        "adapter_glb": null,
+        "fasteners": "4x M3 SHCS (r=27.5 mm)",
+        "compatible": [
+          "acc_ping360_sonar"
+        ],
+        "notes": "Ø68 mm CNC ped; SonarHead y=0.153 m (kopuk tepe 0.139 m uzerinde acik)."
+      },
+      "Slot_DVL": {
+        "pos": [
+          0.0,
+          -0.102,
+          0.248
+        ],
+        "rot_deg": [
+          0.0,
+          180.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "Crossbar_RearBot",
+        "adapter_glb": "adp_dvl_bar17_anakonda8.glb",
+        "adapter_pos": [
+          0.0,
+          -0.121,
+          0.206
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "2x Ø17 mm kelepce + 4x M3 DVL",
+        "compatible": [
+          "acc_dvl_a50"
+        ]
+      },
+      "Slot_Ping1D": {
+        "pos": [
+          -0.118,
+          -0.084,
+          -0.172
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "Crossbar_FwdBot",
+        "adapter_glb": "adp_ping1d_bar17_fwd.glb",
+        "adapter_pos": [
+          -0.118,
+          -0.121,
+          -0.206
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "1x Ø17 mm kelepce + 4x M3",
+        "compatible": [
+          "acc_ping1d_altimeter"
+        ]
+      },
+      "Slot_ScalingLasers": {
+        "pos": [
+          0.0,
+          0.056,
+          -0.248
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "BowGuard_UpperBar",
+        "adapter_glb": "adp_laser_bar16.glb",
+        "adapter_pos": [
+          0.0,
+          0.086,
+          -0.248
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "1x Ø16 mm kelepce + 2x M3",
+        "compatible": [
+          "acc_scaling_lasers"
+        ]
+      },
+      "Slot_AuxCam_Rear": {
+        "pos": [
+          0.0,
+          0.1245,
+          0.202
+        ],
+        "rot_deg": [
+          0.0,
+          180.0,
+          180.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "DorsalSpine",
+        "adapter_glb": "adp_auxcam_rear_anakonda8.glb",
+        "adapter_pos": [
+          0.0,
+          0.092,
+          0.202
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "2x M4 DorsalSpine + 2x M3",
+        "compatible": [
+          "acc_aux_fixed_camera"
+        ]
+      },
+      "Slot_AuxCam_Down": {
+        "pos": [
+          0.118,
+          -0.096,
+          0.172
+        ],
+        "rot_deg": [
+          -90.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "Crossbar_RearBot",
+        "adapter_glb": "adp_auxcam_bar17_aft.glb",
+        "adapter_pos": [
+          0.118,
+          -0.121,
+          0.206
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "1x Ø17 mm kelepce + 2x M3",
+        "compatible": [
+          "acc_aux_fixed_camera"
+        ]
+      },
+      "Slot_AuxCam_Fwd": {
+        "pos": [
+          0.118,
+          -0.09,
+          -0.184
+        ],
+        "rot_deg": [
+          0.0,
+          18.0,
+          180.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "Crossbar_FwdBot",
+        "adapter_glb": "adp_auxcam_bar17_fwd.glb",
+        "adapter_pos": [
+          0.118,
+          -0.121,
+          -0.206
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "1x Ø17 mm kelepce + 2x M3",
+        "compatible": [
+          "acc_aux_fixed_camera"
+        ]
+      },
+      "Slot_AuxLED_L": {
+        "pos": [
+          -0.164,
+          0.0375,
+          -0.2365
+        ],
+        "rot_deg": [
+          0.0,
+          14.0,
+          0.0
+        ],
+        "mount_kind": "accessory_integrated",
+        "host_part": "BowGuard_UpperBar",
+        "adapter_glb": null,
+        "fasteners": "LumenLightPod dahili BarClamp_16",
+        "compatible": [
+          "acc_lumen_led"
+        ]
+      },
+      "Slot_AuxLED_R": {
+        "pos": [
+          0.164,
+          0.0375,
+          -0.2365
+        ],
+        "rot_deg": [
+          0.0,
+          -14.0,
+          0.0
+        ],
+        "mount_kind": "accessory_integrated",
+        "host_part": "BowGuard_UpperBar",
+        "adapter_glb": null,
+        "fasteners": "LumenLightPod dahili BarClamp_16",
+        "compatible": [
+          "acc_lumen_led"
+        ]
+      },
+      "Slot_AuxBattery": {
+        "pos": [
+          0.0,
+          -0.132,
+          0.008
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "BellyPlate + SkidRunner_L/R",
+        "adapter_glb": "adp_subskid_anakonda8.glb",
+        "adapter_pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "4x M4 BellyPlate + 6x M4 sok-tak Payload Sub-Skid",
+        "compatible": [
+          "acc_aux_battery_tube"
+        ]
+      },
+      "Slot_Ballast_FL": {
+        "pos": [
+          -0.172,
+          -0.119,
+          -0.156
+        ],
+        "rot_deg": [
+          0,
+          0,
+          0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "BallastRail_Port",
+        "adapter_glb": null,
+        "fasteners": "2x M4",
+        "compatible": [
+          "acc_ballast_weight"
+        ]
+      },
+      "Slot_Ballast_FR": {
+        "pos": [
+          0.172,
+          -0.119,
+          -0.156
+        ],
+        "rot_deg": [
+          0,
+          0,
+          0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "BallastRail_Stbd",
+        "adapter_glb": null,
+        "fasteners": "2x M4",
+        "compatible": [
+          "acc_ballast_weight"
+        ]
+      },
+      "Slot_Ballast_AL": {
+        "pos": [
+          -0.172,
+          -0.119,
+          0.156
+        ],
+        "rot_deg": [
+          0,
+          0,
+          0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "BallastRail_Port",
+        "adapter_glb": null,
+        "fasteners": "2x M4",
+        "compatible": [
+          "acc_ballast_weight"
+        ]
+      },
+      "Slot_Ballast_AR": {
+        "pos": [
+          0.172,
+          -0.119,
+          0.156
+        ],
+        "rot_deg": [
+          0,
+          0,
+          0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "BallastRail_Stbd",
+        "adapter_glb": null,
+        "fasteners": "2x M4",
+        "compatible": [
+          "acc_ballast_weight"
+        ]
+      }
+    }
+  },
+  "golyat8_utras": {
+    "label": "GOLYAT-8 (8x UTRAS)",
+    "skid_y_bot": -0.178,
+    "subskid_y_bot": -0.178,
+    "slots": {
+      "Slot_FrontTool": {
+        "pos": [
+          0.0,
+          -0.099,
+          -0.288
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "PayloadTray_Fwd",
+        "adapter_glb": null,
+        "fasteners": "4x M4 SHCS (26x44 mm, z=-0.312/-0.356)",
+        "compatible": [
+          "acc_newton_gripper",
+          "acc_rope_cutter",
+          "acc_cleaning_brush",
+          "acc_thermal_probe",
+          "acc_lift_bag_dispenser"
+        ]
+      },
+      "Slot_HeavyArm": {
+        "pos": [
+          0.0,
+          -0.087,
+          -0.359
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "PayloadTray_Fwd",
+        "adapter_glb": "adp_heavy_arm_lbracket.glb",
+        "adapter_pos": [
+          0.0,
+          -0.087,
+          -0.359
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "4x M5 flans + 4x M4 PayloadTray_Fwd",
+        "compatible": [
+          "acc_heavy_arm_5dof"
+        ]
+      },
+      "Slot_Ping360": {
+        "pos": [
+          0.0,
+          0.157,
+          -0.205
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "Ping360_RiserPedestal",
+        "blank_cap": "Ping360_BlankCap",
+        "adapter_glb": null,
+        "fasteners": "4x M3 SHCS (r=27.5 mm)",
+        "compatible": [
+          "acc_ping360_sonar"
+        ],
+        "notes": "28 mm yukseltici CNC kule; SonarHead y=0.209 m (kirmizi ponton tepe 0.188 m uzerinde 360 deg acik!)."
+      },
+      "Slot_DVL": {
+        "pos": [
+          0.0,
+          -0.14,
+          0.372
+        ],
+        "rot_deg": [
+          0.0,
+          180.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "Crossbar_RearBot",
+        "adapter_glb": "adp_dvl_bar24_golyat8.glb",
+        "adapter_pos": [
+          0.0,
+          -0.155,
+          0.326
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "2x Ø24 mm kelepce + 4x M3 DVL",
+        "compatible": [
+          "acc_dvl_a50"
+        ]
+      },
+      "Slot_Ping1D": {
+        "pos": [
+          -0.155,
+          -0.118,
+          -0.286
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "Crossbar_FwdBot",
+        "adapter_glb": "adp_ping1d_bar24_fwd.glb",
+        "adapter_pos": [
+          -0.155,
+          -0.155,
+          -0.326
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "1x Ø24 mm kelepce + 4x M3",
+        "compatible": [
+          "acc_ping1d_altimeter"
+        ]
+      },
+      "Slot_ScalingLasers": {
+        "pos": [
+          0.0,
+          0.08,
+          -0.39
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "BowGuard_UpperBar",
+        "adapter_glb": "adp_laser_bar23.glb",
+        "adapter_pos": [
+          0.0,
+          0.114,
+          -0.39
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "1x Ø23 mm kelepce + 2x M3",
+        "compatible": [
+          "acc_scaling_lasers"
+        ]
+      },
+      "Slot_AuxCam_Rear": {
+        "pos": [
+          0.0,
+          0.1595,
+          0.326
+        ],
+        "rot_deg": [
+          0.0,
+          180.0,
+          180.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "CenterBridge",
+        "adapter_glb": "adp_auxcam_rear_golyat8.glb",
+        "adapter_pos": [
+          0.0,
+          0.123,
+          0.326
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "2x M4 CenterBridge + 2x M3",
+        "compatible": [
+          "acc_aux_fixed_camera"
+        ]
+      },
+      "Slot_AuxCam_Down": {
+        "pos": [
+          0.155,
+          -0.13,
+          0.288
+        ],
+        "rot_deg": [
+          -90.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "Crossbar_RearBot",
+        "adapter_glb": "adp_auxcam_bar24_aft.glb",
+        "adapter_pos": [
+          0.155,
+          -0.155,
+          0.326
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "1x Ø24 mm kelepce + 2x M3",
+        "compatible": [
+          "acc_aux_fixed_camera"
+        ]
+      },
+      "Slot_AuxCam_Fwd": {
+        "pos": [
+          0.155,
+          -0.12,
+          -0.298
+        ],
+        "rot_deg": [
+          0.0,
+          18.0,
+          180.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "Crossbar_FwdBot",
+        "adapter_glb": "adp_auxcam_bar24_fwd.glb",
+        "adapter_pos": [
+          0.155,
+          -0.155,
+          -0.326
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "1x Ø24 mm kelepce + 2x M3",
+        "compatible": [
+          "acc_aux_fixed_camera"
+        ]
+      },
+      "Slot_AuxLED_L": {
+        "pos": [
+          -0.24,
+          0.065,
+          -0.375
+        ],
+        "rot_deg": [
+          0.0,
+          14.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "BowGuard_UpperBar",
+        "adapter_glb": "adp_lumen_bar23.glb",
+        "adapter_pos": [
+          -0.24,
+          0.102,
+          -0.377
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          14.0,
+          0.0
+        ],
+        "hide_child": "BarClamp_16",
+        "fasteners": "Ø23 mm ayrık kelepce + M4",
+        "compatible": [
+          "acc_lumen_led"
+        ]
+      },
+      "Slot_AuxLED_R": {
+        "pos": [
+          0.24,
+          0.065,
+          -0.375
+        ],
+        "rot_deg": [
+          0.0,
+          -14.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "BowGuard_UpperBar",
+        "adapter_glb": "adp_lumen_bar23.glb",
+        "adapter_pos": [
+          0.24,
+          0.102,
+          -0.377
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          -14.0,
+          0.0
+        ],
+        "hide_child": "BarClamp_16",
+        "fasteners": "Ø23 mm ayrık kelepce + M4",
+        "compatible": [
+          "acc_lumen_led"
+        ]
+      },
+      "Slot_AuxBattery": {
+        "pos": [
+          0.194,
+          -0.022,
+          0.008
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "SidePlate_Stbd + Bulkhead_Center",
+        "adapter_glb": "adp_battbay_golyat8.glb",
+        "adapter_pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "4x M4 SidePlate_Stbd + 4x M4 batarya kizagi",
+        "compatible": [
+          "acc_aux_battery_tube"
+        ],
+        "notes": "Alt kizak gerekmeden dogrudan sag ic bolmeye girer (y_center=-0.068 m, taban -0.113 m > -0.178 m)."
+      },
+      "Slot_Ballast_FL": {
+        "pos": [
+          -0.264,
+          -0.156,
+          -0.12
+        ],
+        "rot_deg": [
+          0,
+          0,
+          0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "BallastRail_Port",
+        "adapter_glb": null,
+        "fasteners": "2x M4",
+        "compatible": [
+          "acc_ballast_weight"
+        ]
+      },
+      "Slot_Ballast_FR": {
+        "pos": [
+          0.264,
+          -0.156,
+          -0.12
+        ],
+        "rot_deg": [
+          0,
+          0,
+          0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "BallastRail_Stbd",
+        "adapter_glb": null,
+        "fasteners": "2x M4",
+        "compatible": [
+          "acc_ballast_weight"
+        ]
+      },
+      "Slot_Ballast_AL": {
+        "pos": [
+          -0.264,
+          -0.156,
+          0.12
+        ],
+        "rot_deg": [
+          0,
+          0,
+          0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "BallastRail_Port",
+        "adapter_glb": null,
+        "fasteners": "2x M4",
+        "compatible": [
+          "acc_ballast_weight"
+        ]
+      },
+      "Slot_Ballast_AR": {
+        "pos": [
+          0.264,
+          -0.156,
+          0.12
+        ],
+        "rot_deg": [
+          0,
+          0,
+          0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "BallastRail_Stbd",
+        "adapter_glb": null,
+        "fasteners": "2x M4",
+        "compatible": [
+          "acc_ballast_weight"
+        ]
+      }
+    }
+  },
+  "enginx_mitras": {
+    "label": "ENGIN-X (6x Mitras Torpido)",
+    "skid_y_bot": -0.13,
+    "subskid_y_bot": -0.13,
+    "slots": {
+      "Slot_FrontTool": {
+        "pos": [
+          0.0,
+          -0.091,
+          -0.372
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "VentralSkid_L/R + ClampRing_0",
+        "adapter_glb": "adp_enginx_chin_tool.glb",
+        "adapter_pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "4x M4 kizak + 4x M4 on arac RailClamp",
+        "compatible": [
+          "acc_newton_gripper",
+          "acc_rope_cutter",
+          "acc_cleaning_brush",
+          "acc_thermal_probe",
+          "acc_lift_bag_dispenser"
+        ],
+        "notes": "Burun altina uzanan aerodinamik cift kol CNC cene bomu (kubbe altindan acikta, y_taban=-0.125 m)."
+      },
+      "Slot_Ping360": {
+        "pos": [
+          0.0,
+          0.118,
+          -0.258
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "ClampRing_0",
+        "adapter_glb": "adp_enginx_ping360_saddle.glb",
+        "adapter_pos": [
+          0.0,
+          0.112,
+          -0.258
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "2x M4 ClampRing_0 + 4x M3 Ping360",
+        "compatible": [
+          "acc_ping360_sonar"
+        ],
+        "notes": "On aluminyum sikma halkasi uzerinde kavisli CNC eyer; SonarHead y=0.170 m (tutamak 0.132 m uzerinde)."
+      },
+      "Slot_DVL": {
+        "pos": [
+          0.0,
+          -0.098,
+          0.296
+        ],
+        "rot_deg": [
+          0.0,
+          180.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "VentralSkid_L/R + ClampRing_3",
+        "adapter_glb": "adp_enginx_dvl_bridge.glb",
+        "adapter_pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "4x M4 kizak + 4x M3 DVL",
+        "compatible": [
+          "acc_dvl_a50"
+        ],
+        "notes": "Kic kuyruk daralmasi altinda cift kollu CNC kopru (taban y=-0.126 m > -0.130 m, X-kanatlardan acik)."
+      },
+      "Slot_Ping1D": {
+        "pos": [
+          -0.118,
+          -0.078,
+          0.0
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "ClampRing_1/2",
+        "adapter_glb": "adp_enginx_ping1d_cheek.glb",
+        "adapter_pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "4x M3 ClampRing_1/2 + 4x M3 Ping1D",
+        "compatible": [
+          "acc_ping1d_altimeter"
+        ],
+        "notes": "Orta kuru govde iskele alt yanaginda CNC kol (taban y=-0.125 m > -0.130 m, tünellerden acik)."
+      },
+      "Slot_ScalingLasers": {
+        "pos": [
+          0.0,
+          0.098,
+          -0.332
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          180.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "Nose_Fairing",
+        "adapter_glb": "adp_enginx_laser_saddle.glb",
+        "adapter_pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "2x M3 eyer + 2x M3 lazer koprusu",
+        "compatible": [
+          "acc_scaling_lasers"
+        ],
+        "notes": "Burun konisi ustunde ters monteli kavisli CNC eyer; kamera kubbesini engellemez."
+      },
+      "Slot_AuxCam_Rear": {
+        "pos": [
+          0.0,
+          0.145,
+          0.255
+        ],
+        "rot_deg": [
+          0.0,
+          180.0,
+          180.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "ClampRing_3",
+        "adapter_glb": "adp_enginx_auxcam_rear.glb",
+        "adapter_pos": [
+          0.0,
+          0.112,
+          0.255
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "2x M4 ClampRing_3 + 2x M3",
+        "compatible": [
+          "acc_aux_fixed_camera"
+        ]
+      },
+      "Slot_AuxCam_Down": {
+        "pos": [
+          0.118,
+          -0.094,
+          0.0
+        ],
+        "rot_deg": [
+          -90.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "ClampRing_1/2",
+        "adapter_glb": "adp_enginx_auxcam_cheek.glb",
+        "adapter_pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "4x M3 ClampRing_1/2 + 2x M3",
+        "compatible": [
+          "acc_aux_fixed_camera"
+        ],
+        "notes": "Iskeledeki Ping1D'nin sancak simetrigi; dogrudan asagi bakar."
+      },
+      "Slot_Ballast_L": {
+        "pos": [
+          -0.068,
+          -0.112,
+          -0.16
+        ],
+        "rot_deg": [
+          0,
+          0,
+          0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "VentralSkid_L",
+        "adapter_glb": null,
+        "fasteners": "2x M4",
+        "compatible": [
+          "acc_ballast_weight"
+        ]
+      },
+      "Slot_Ballast_R": {
+        "pos": [
+          0.068,
+          -0.112,
+          -0.16
+        ],
+        "rot_deg": [
+          0,
+          0,
+          0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "VentralSkid_R",
+        "adapter_glb": null,
+        "fasteners": "2x M4",
+        "compatible": [
+          "acc_ballast_weight"
+        ]
+      }
+    }
+  },
+  "mantis4_m100": {
+    "label": "MANTIS-4 (4x M100 Mikro Kure)",
+    "skid_y_bot": -0.106,
+    "subskid_y_bot": -0.106,
+    "slots": {
+      "Slot_ScalingLasers": {
+        "pos": [
+          0.0,
+          0.079,
+          -0.08
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          180.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "Front_Bezel",
+        "adapter_glb": "adp_mantis4_laser_saddle.glb",
+        "adapter_pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "2x M2.5 bezel + 2x M3 lazer",
+        "compatible": [
+          "acc_scaling_lasers"
+        ],
+        "notes": "On kubbe cercevesi ustunde ters monteli kavisli CNC eyer; mikro LED'lerin ustunde."
+      },
+      "Slot_Ping1D": {
+        "pos": [
+          -0.05,
+          -0.022,
+          0.11
+        ],
+        "rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "ExoRing_Carbon",
+        "adapter_glb": "adp_mantis4_ping1d_ring.glb",
+        "adapter_pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "2x M3 ExoRing + 4x M3 Ping1D",
+        "compatible": [
+          "acc_ping1d_altimeter"
+        ],
+        "notes": "Arka-sol karbon koruma halkasi altina asili (taban y=-0.069 m, kizaktan 37 mm yukarida!)."
+      },
+      "Slot_AuxCam_Rear": {
+        "pos": [
+          0.0,
+          0.039,
+          0.121
+        ],
+        "rot_deg": [
+          0.0,
+          180.0,
+          180.0
+        ],
+        "mount_kind": "adapter_kit",
+        "host_part": "Teth_Clamp",
+        "adapter_glb": "adp_mantis4_auxcam_rear.glb",
+        "adapter_pos": [
+          0.0,
+          0.008,
+          0.121
+        ],
+        "adapter_rot_deg": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "fasteners": "2x M2.5 Teth_Clamp + 2x M3",
+        "compatible": [
+          "acc_aux_fixed_camera"
+        ],
+        "notes": "Arka karbon halka uzerindeki Teth_Clamp'a dogrudan cıvatalanan kompakt CNC ayak."
+      },
+      "Slot_Ballast_L": {
+        "pos": [
+          -0.052,
+          -0.09,
+          -0.006
+        ],
+        "rot_deg": [
+          0,
+          0,
+          0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "MicroSkid_L",
+        "adapter_glb": null,
+        "fasteners": "2x M4",
+        "compatible": [
+          "acc_ballast_weight"
+        ]
+      },
+      "Slot_Ballast_R": {
+        "pos": [
+          0.052,
+          -0.09,
+          -0.006
+        ],
+        "rot_deg": [
+          0,
+          0,
+          0
+        ],
+        "mount_kind": "chassis_permanent",
+        "host_part": "MicroSkid_R",
+        "adapter_glb": null,
+        "fasteners": "2x M4",
+        "compatible": [
+          "acc_ballast_weight"
+        ]
+      }
+    }
+  }
+}
