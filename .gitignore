@@ -8,6 +8,12 @@ tools/*
 !tools/blender/
 tools/blender/*
 !tools/blender/*.py
+!tools/blender/kesif/
+tools/blender/kesif/*
+!tools/blender/kesif/*.py
+!tools/blender/refit/
+tools/blender/refit/*
+!tools/blender/refit/*.py
 
 # Compiled exports & build artifacts (publish binaries via GitHub Releases)
 *.exe

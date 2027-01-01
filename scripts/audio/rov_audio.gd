@@ -4,7 +4,7 @@ extends Node
 ##   - Deep abyssal hydrophone ambient pressure rumble
 ##   - RPM-reactive brushless thruster harmonic whine & prop-wash cavitation
 ##   - Hydrothermal vent boiling rumble when near deep canyon chimneys
-##   - Deep hydrostatic hull creak pulses (> 22 m)
+##   - Deep hydrostatic hull creak pulses (> 45% enclosure crush depth)
 ##   - Metallic collision thud impact synthesis
 ##   - Blackbox proximity-accelerated acoustic pinger (1320 Hz) & tactile UI chirps
 
@@ -13,10 +13,12 @@ const SAMPLE_RATE: float = 22050.0
 var muted: bool = false
 var thruster_load: float = 0.0
 var depth_m: float = 2.0
+var crush_depth_m: float = 100.0
 var pinger_distance_m: float = 50.0
 var vent_proximity: float = 0.0 # 0..1
 var blade_imbalance: float = 0.0 # 0..1 (vibrating buzz when a thruster blade is damaged!)
 var brush_active: bool = false
+var _loops_silenced: bool = false
 
 var _player: AudioStreamPlayer
 var _playback: AudioStreamGeneratorPlayback
@@ -43,6 +45,7 @@ var _phase_brush: float = 0.0
 
 
 func _ready() -> void:
+	add_to_group("rov_audio")
 	_player = AudioStreamPlayer.new()
 	var gen := AudioStreamGenerator.new()
 	gen.mix_rate = SAMPLE_RATE
@@ -68,12 +71,45 @@ func toggle_mute() -> bool:
 	return muted
 
 
-func set_telemetry_state(p_load: float, p_depth_m: float, p_pinger_dist: float, p_vent_prox: float = 0.0, p_imbalance: float = 0.0) -> void:
+func silence_underwater_loops() -> void:
+	thruster_load = 0.0
+	depth_m = 0.0
+	pinger_distance_m = 999.0
+	vent_proximity = 0.0
+	blade_imbalance = 0.0
+	brush_active = false
+	_ping_timer = 0.0
+	_ping_env = 0.0
+	_creak_timer = 0.0
+	_creak_env = 0.0
+	_thud_env = 0.0
+	_arc_env = 0.0
+	_implosion_env = 0.0
+	_brown_lp = 0.0
+	_phase_hum = 0.0
+	_phase_hum2 = 0.0
+	_phase_brush = 0.0
+	_loops_silenced = true
+	if _player != null and is_instance_valid(_player):
+		_player.stop()
+	_playback = null
+
+
+func set_telemetry_state(p_load: float, p_depth_m: float, p_pinger_dist: float, p_vent_prox: float = 0.0, p_imbalance: float = 0.0, p_crush_depth_m: float = -1.0) -> void:
 	thruster_load = clampf(p_load, 0.0, 1.0)
 	depth_m = maxf(0.0, p_depth_m)
 	pinger_distance_m = maxf(0.5, p_pinger_dist)
 	vent_proximity = clampf(p_vent_prox, 0.0, 1.0)
 	blade_imbalance = clampf(p_imbalance, 0.0, 1.0)
+	if p_crush_depth_m > 1.0:
+		crush_depth_m = p_crush_depth_m
+	if thruster_load > 0.001 or depth_m > 0.05 or vent_proximity > 0.001 or pinger_distance_m < 50.0 or blade_imbalance > 0.001:
+		_loops_silenced = false
+
+
+func get_creak_threshold_m() -> float:
+	var eff_crush: float = crush_depth_m if crush_depth_m > 1.0 else 100.0
+	return eff_crush * 0.45
 
 
 func play_shutter() -> void:
@@ -131,19 +167,23 @@ func play_implosion() -> void:
 
 func set_brush_active(active: bool) -> void:
 	brush_active = active
+	if active:
+		_loops_silenced = false
 
 
 func _process(delta: float) -> void:
-	if muted or _playback == null:
+	if muted or _player == null or not is_instance_valid(_player):
+		return
+	if _loops_silenced and _chirp_env <= 0.001 and _thud_env <= 0.002 and _arc_env <= 0.001 and _implosion_env <= 0.001:
 		return
 	if not _player.playing:
 		_player.play()
 		_playback = _player.get_stream_playback() as AudioStreamGeneratorPlayback
-		if _playback == null:
-			return
+	if _playback == null:
+		return
 
 	# Blackbox acoustic beacon
-	if pinger_distance_m < 34.0:
+	if not _loops_silenced and pinger_distance_m < 34.0:
 		var interval: float = lerpf(0.28, 2.2, clampf(pinger_distance_m / 34.0, 0.0, 1.0))
 		_ping_timer += delta
 		if _ping_timer >= interval:
@@ -152,10 +192,12 @@ func _process(delta: float) -> void:
 	else:
 		_ping_timer = 0.0
 
-	# Deep hydrostatic hull creak (> 22 m)
-	if depth_m > 22.0:
+	# Deep hydrostatic hull creak (proportional: > 45% enclosure crush depth)
+	var creak_thresh: float = get_creak_threshold_m()
+	if not _loops_silenced and depth_m > creak_thresh:
 		_creak_timer += delta
-		var creak_int: float = lerpf(5.5, 1.8, clampf((depth_m - 22.0) / 35.0, 0.0, 1.0))
+		var eff_crush: float = crush_depth_m if crush_depth_m > 1.0 else 100.0
+		var creak_int: float = lerpf(5.5, 1.8, clampf((depth_m - creak_thresh) / maxf(10.0, eff_crush * 0.45), 0.0, 1.0))
 		if _creak_timer >= creak_int:
 			_creak_timer = 0.0
 			_creak_env = 0.14
@@ -167,11 +209,12 @@ func _process(delta: float) -> void:
 		return
 
 	var inv_sr: float = 1.0 / SAMPLE_RATE
+	var loop_mul: float = 0.0 if _loops_silenced else 1.0
 	var hum_freq: float = 92.0 + thruster_load * 215.0
-	var hum_gain: float = 0.012 + thruster_load * 0.14
-	var cav_gain: float = thruster_load * thruster_load * 0.085
-	var amb_gain: float = 0.055 + clampf(depth_m / 35.0, 0.0, 1.0) * 0.032
-	var vent_gain: float = vent_proximity * 0.14
+	var hum_gain: float = (0.012 + thruster_load * 0.14) * loop_mul
+	var cav_gain: float = thruster_load * thruster_load * 0.085 * loop_mul
+	var amb_gain: float = (0.055 + clampf(depth_m / 35.0, 0.0, 1.0) * 0.032) * loop_mul
+	var vent_gain: float = vent_proximity * 0.14 * loop_mul
 
 	for _i in range(frames):
 		var noise: float = randf_range(-1.0, 1.0)

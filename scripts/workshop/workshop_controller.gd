@@ -15,7 +15,9 @@ signal config_changed(config: ROVConfig)
 signal design_saved(path: String)
 signal balance_tutorial_requested()
 
-const SHOW_EXTERNAL_CAD_UI: bool = false
+const SHOW_EXTERNAL_CAD_UI: bool = true
+const ArduSubLayoutMatcherRef := preload("res://scripts/cad/ardusub_layout_matcher.gd")
+const CADPBRPainterScript := preload("res://scripts/cad/cad_pbr_painter.gd")
 
 enum PlaceTool {
 	SELECT_ONLY = 0,
@@ -73,6 +75,14 @@ var _up_axis_opt: OptionButton
 var _zup_chk: CheckBox
 var _center_chk: CheckBox
 var _hull_color_btn: ColorPickerButton
+var _btn_reset_hull_col: Button = null
+var _hull_pbr_row: HBoxContainer = null
+var _hull_pbr_opt: OptionButton = null
+var _cad_glb_swap_box: VBoxContainer = null
+var _chk_swap_thrusters: CheckBox = null
+var _chk_swap_enclosure: CheckBox = null
+var _chk_cad_pbr: CheckBox = null
+var _cad_encl_info_lbl: Label = null
 var _dim_x: SpinBox
 var _dim_y: SpinBox
 var _dim_z: SpinBox
@@ -114,11 +124,18 @@ var _load_dialog: FileDialog
 var _parts_section: VBoxContainer
 var _parts_rows_box: VBoxContainer
 var _parts_status_lbl: Label
+var _bom_warn_lbl: Label = null
+var _last_cad_orient_basis: Basis = Basis.IDENTITY
+var _orient_axes_root: Node3D = null
+var _orient_hint_lbl: Label = null
+var _pos_spin_bound: float = 1.5
 var _cad_parts: Array[Dictionary] = []
 var _cad_clusters: Array[Dictionary] = []
 var _cad_hull_aabb: AABB = AABB(Vector3(-0.2, -0.12, -0.24), Vector3(0.4, 0.24, 0.48))
 var _cad_opt_modal: CADOptimizationModal = null
 var _opt_summary_btn: Button = null
+var _ardusub_frame_opt: OptionButton = null
+var _ardusub_match_lbl: Label = null
 var _highlight_wireframe: MeshInstance3D = null
 var _workshop_prop_nodes: Array[Node3D] = []
 var _blow_test_idx: int = -1
@@ -165,7 +182,7 @@ func set_active(active: bool) -> void:
 		stop_pool_test()
 	if stage_root != null:
 		stage_root.visible = active
-	if _stage_env_node != null:
+	if _stage_env_node != null and is_instance_valid(_stage_env_node):
 		if active and _stage_env_node.get_parent() == null:
 			stage_root.add_child(_stage_env_node)
 		elif not active and _stage_env_node.get_parent() != null:
@@ -176,44 +193,52 @@ func set_active(active: bool) -> void:
 		_sync_ui_from_config()
 
 
+func _exit_tree() -> void:
+	if is_instance_valid(_stage_env_node) and _stage_env_node.get_parent() == null:
+		_stage_env_node.free()
+	_stage_env_node = null
+
+
 func _build_3d_stage(parent_3d: Node3D) -> void:
 	stage_root = Node3D.new()
 	stage_root.name = "WorkshopStage"
 	parent_3d.add_child(stage_root)
 
-	# Matte Medium-Gray Studio Cyclorama (Calm eye-friendly gray — Red/Black ROV pops dramatically!)
+	# Sleek Dark-Blueprint Engineering Bay Cyclorama (Deep Ocean Navy — ROV metals & dome pop cleanly!)
 	_stage_env_node = WorldEnvironment.new()
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.28, 0.30, 0.34)
+	env.background_color = Color(0.032, 0.062, 0.104)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.62, 0.65, 0.69)
-	env.ambient_light_energy = 1.05
+	env.ambient_light_color = Color(0.42, 0.58, 0.74)
+	env.ambient_light_energy = 0.92
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.02
+	env.tonemap_exposure = 1.06
 	env.ssao_enabled = true
-	env.ssao_intensity = 0.85
-	env.glow_enabled = false
+	env.ssao_intensity = 0.80
+	env.glow_enabled = true
+	env.glow_intensity = 0.26
+	env.glow_bloom = 0.07
 	_stage_env_node.environment = env
 	# Attached only while workshop mode is active to prevent dual WorldEnvironment conflicts during dive!
 
 	var key_light := DirectionalLight3D.new()
 	key_light.rotation_degrees = Vector3(-42.0, 35.0, 0.0)
-	key_light.light_color = Color(1.0, 0.99, 0.97)
-	key_light.light_energy = 1.55
+	key_light.light_color = Color(1.0, 0.98, 0.95)
+	key_light.light_energy = 1.72
 	key_light.shadow_enabled = true
 	stage_root.add_child(key_light)
 
 	var fill_light := DirectionalLight3D.new()
 	fill_light.rotation_degrees = Vector3(26.0, -142.0, 0.0)
-	fill_light.light_energy = 0.65
-	fill_light.light_color = Color(0.92, 0.94, 0.95)
+	fill_light.light_energy = 0.76
+	fill_light.light_color = Color(0.58, 0.84, 1.0)
 	stage_root.add_child(fill_light)
 
 	var rim_light := DirectionalLight3D.new()
 	rim_light.rotation_degrees = Vector3(-22.0, 150.0, 0.0)
-	rim_light.light_energy = 0.48
-	rim_light.light_color = Color(0.98, 0.98, 0.98)
+	rim_light.light_energy = 0.82
+	rim_light.light_color = Color(0.42, 0.86, 1.0)
 	stage_root.add_child(rim_light)
 
 	_build_workshop_grid(stage_root)
@@ -239,6 +264,11 @@ func _build_3d_stage(parent_3d: Node3D) -> void:
 	_gizmo_root.name = "TransformGizmo3D"
 	stage_root.add_child(_gizmo_root)
 	_build_gizmo_handles()
+
+	_orient_axes_root = Node3D.new()
+	_orient_axes_root.name = "CADOrientationAxes"
+	_orient_axes_root.visible = false
+	stage_root.add_child(_orient_axes_root)
 
 	_highlight_wireframe = MeshInstance3D.new()
 	_highlight_wireframe.name = "CADHoverHighlight"
@@ -323,21 +353,25 @@ func _process(delta: float) -> void:
 			if _blow_test_jet != null:
 				_blow_test_jet.visible = false
 
+
+func _physics_process(delta: float) -> void:
+	if not visible:
+		return
 	if _pool_test_active and _preview_root != null and config != null:
-		_step_pool_test(minf(delta, 0.033))
+		_step_pool_test(minf(delta, 0.05))
 
 
 func _build_workshop_grid(parent: Node3D) -> void:
-	# Clean matte light-gray architectural cyclorama floor
+	# Sleek dark-blueprint engineering slate cyclorama floor
 	var floor_mi := MeshInstance3D.new()
 	var fp := PlaneMesh.new()
 	fp.size = Vector2(7.5, 7.5)
 	floor_mi.mesh = fp
 	floor_mi.position = Vector3(0.0, -0.33, 0.0)
 	var fmat := StandardMaterial3D.new()
-	fmat.albedo_color = Color(0.36, 0.38, 0.42)
-	fmat.roughness = 0.86
-	fmat.metallic = 0.04
+	fmat.albedo_color = Color(0.044, 0.078, 0.124)
+	fmat.roughness = 0.72
+	fmat.metallic = 0.12
 	floor_mi.material_override = fmat
 	parent.add_child(floor_mi)
 
@@ -352,7 +386,7 @@ func _build_workshop_grid(parent: Node3D) -> void:
 	grid_imm.surface_begin(Mesh.PRIMITIVE_LINES)
 	var y_floor: float = -0.32
 	for i in range(-14, 15):
-		var c := Color(0.46, 0.49, 0.54) if i % 5 != 0 else Color(0.74, 0.30, 0.32)
+		var c := Color(0.11, 0.23, 0.35) if i % 5 != 0 else Color(0.24, 0.62, 0.82)
 		var coord: float = float(i) * 0.1
 		grid_imm.surface_set_color(c); grid_imm.surface_add_vertex(Vector3(-1.4, y_floor, coord))
 		grid_imm.surface_set_color(c); grid_imm.surface_add_vertex(Vector3(1.4, y_floor, coord))
@@ -375,11 +409,17 @@ func _build_workshop_grid(parent: Node3D) -> void:
 	parent.add_child(grid_mi)
 
 
+func _clamp_cam_dist() -> void:
+	var hull_r: float = maxf(0.28, _cad_hull_aabb.size.length() * 0.5) if _cad_hull_aabb.size.length() > 0.05 else 0.36
+	var min_d: float = clampf(hull_r * 0.65, 0.35, 3.0)
+	var max_d: float = maxf(6.0, hull_r * 3.2)
+	_cam_dist = clampf(_cam_dist, min_d, max_d)
+
+
 func _update_orbit_camera() -> void:
 	if orbit_pivot == null or camera_3d == null:
 		return
-	var hull_r: float = maxf(0.28, _cad_hull_aabb.size.length() * 0.5) if _cad_hull_aabb.size.length() > 0.05 else 0.36
-	_cam_dist = clampf(_cam_dist, hull_r + 0.24, 6.0)
+	_clamp_cam_dist()
 	_cam_target.y = maxf(_cam_target.y, -0.18)
 	orbit_pivot.position = _cam_target
 	orbit_pivot.rotation_degrees = Vector3(_cam_pitch_deg, _cam_yaw_deg, 0.0)
@@ -421,13 +461,13 @@ func _build_ui() -> void:
 
 	var red_bar := ColorRect.new()
 	red_bar.custom_minimum_size = Vector2(4, 28)
-	red_bar.color = CockpitTheme.RED_BRIGHT
+	red_bar.color = CockpitTheme.OCEAN_CYAN
 	top_hbox.add_child(red_bar)
 
 	var title := Label.new()
-	title.text = "ROVLAB ATÖLYE"
+	title.text = "ROVLab CAD STÜDYOSU"
 	title.add_theme_font_size_override("font_size", 13)
-	title.add_theme_color_override("font_color", CockpitTheme.TEXT_PRIMARY)
+	title.add_theme_color_override("font_color", CockpitTheme.OCEAN_TEXT)
 	top_hbox.add_child(title)
 
 	# 3-Tab Studio Switcher (1. Mechanics & CAD | 2. Balance, Foam & Ballast | 3. Software & ArduSub)
@@ -457,13 +497,14 @@ func _build_ui() -> void:
 	var btn_tut_top := Button.new()
 	btn_tut_top.text = "📖 Öğretici"
 	btn_tut_top.add_theme_font_size_override("font_size", 11)
-	CockpitTheme.style_action_button(btn_tut_top, "slate")
+	CockpitTheme.style_ocean_button(btn_tut_top, "ghost")
 	btn_tut_top.pressed.connect(func(): balance_tutorial_requested.emit())
 	top_hbox.add_child(btn_tut_top)
 
 	var btn_pool_top := Button.new()
 	btn_pool_top.text = "💧 3sn Havuz"
 	btn_pool_top.add_theme_font_size_override("font_size", 11)
+	CockpitTheme.style_ocean_button(btn_pool_top, "ghost")
 	btn_pool_top.pressed.connect(toggle_pool_test)
 	top_hbox.add_child(btn_pool_top)
 
@@ -491,8 +532,9 @@ func _build_ui() -> void:
 	top_hbox.add_child(btn_load)
 
 	var btn_dive := Button.new()
-	btn_dive.text = " ▶ SUYA İNDİR (F10) "
-	CockpitTheme.style_action_button(btn_dive, "green")
+	btn_dive.text = "  SUYA İNDİR (F10) "
+	btn_dive.icon = CockpitTheme.make_icon_texture("play", CockpitTheme.OCEAN_GOLD_BRIGHT)
+	CockpitTheme.style_ocean_button(btn_dive, "gold")
 	btn_dive.pressed.connect(func(): dive_requested.emit(config.duplicate_config()))
 	top_hbox.add_child(btn_dive)
 
@@ -531,10 +573,12 @@ func _build_ui() -> void:
 	var left_panel := PanelContainer.new()
 	_left_panel_ref = left_panel
 	left_panel.set_anchors_preset(Control.PRESET_LEFT_WIDE)
-	left_panel.offset_top = 54.0
+	left_panel.offset_top = 56.0
 	left_panel.offset_bottom = -28.0
-	left_panel.offset_right = 370.0
-	CockpitTheme.style_cockpit_glass(left_panel, "neutral", 8)
+	left_panel.offset_left = 10.0
+	left_panel.offset_right = 374.0
+	CockpitTheme.style_cockpit_glass(left_panel, "cyan", 8)
+	CockpitTheme.attach_corner_frame(left_panel, Color(0.34, 0.84, 0.97, 0.68), 10.0, 1.6)
 	_root_ui.add_child(left_panel)
 
 	var left_scroll := ScrollContainer.new()
@@ -566,6 +610,8 @@ func _build_ui() -> void:
 	_chassis_opt.add_item("Torpido Hibrit AUV/ROV", 2)
 	_chassis_opt.add_item("Çift Gövde Katamaran", 3)
 	_chassis_opt.add_item("Mikro Küre Gözlem", 4)
+	for id in ROVConfig.EXPEDITION:
+		_chassis_opt.add_item(ROVConfig.EXPEDITION[id][1])
 	_chassis_opt.item_selected.connect(_on_chassis_archetype_selected)
 	arch_row.add_child(_chassis_opt)
 
@@ -585,14 +631,14 @@ func _build_ui() -> void:
 	lv.add_child(ext_cad_box)
 
 	var warn_banner := PanelContainer.new()
-	warn_banner.add_theme_stylebox_override("panel", CockpitTheme.make_panel_style(Color(0.32, 0.28, 0.21, 0.96), CockpitTheme.AMBER_WARN, 1, 6))
+	warn_banner.add_theme_stylebox_override("panel", CockpitTheme.make_panel_style(Color(0.20, 0.14, 0.05, 0.92), CockpitTheme.OCEAN_GOLD_BRIGHT, 1, 6))
 	ext_cad_box.add_child(warn_banner)
 	var wbm := MarginContainer.new()
 	wbm.add_theme_constant_override("margin_left", 8); wbm.add_theme_constant_override("margin_right", 8)
 	wbm.add_theme_constant_override("margin_top", 5); wbm.add_theme_constant_override("margin_bottom", 5)
 	warn_banner.add_child(wbm)
 	var wb_lbl := Label.new()
-	wb_lbl.text = "⚠ CAD Performans İpucu: Cıvata, somun, conta ve kapalı tüp içi elektronik kartları CAD'de dışa aktarırken gizlerseniz yükleme 5x hızlanır."
+	wb_lbl.text = "💡 Önerilen Formatlar: 1) .GLB (En net)  2) .3MF (FreeCAD'siz, birim & parça adları tam)  3) .STEP (Otomatik motor/hazne algılama)  4) .STL/.OBJ"
 	wb_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	wb_lbl.add_theme_font_size_override("font_size", 10)
 	wb_lbl.add_theme_color_override("font_color", CockpitTheme.AMBER_WARN)
@@ -601,7 +647,7 @@ func _build_ui() -> void:
 	var cad_btn_row := HBoxContainer.new()
 	ext_cad_box.add_child(cad_btn_row)
 	var btn_import_cad := Button.new()
-	btn_import_cad.text = "📁 CAD İçe Aktar (.STEP/.STL/.OBJ)"
+	btn_import_cad.text = "📁 CAD İçe Aktar (.GLB/.3MF/.STEP/.STL/.OBJ)"
 	btn_import_cad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	CockpitTheme.style_action_button(btn_import_cad, "charcoal")
 	btn_import_cad.pressed.connect(func(): _cad_dialog.popup_centered(Vector2i(820, 520)))
@@ -611,6 +657,8 @@ func _build_ui() -> void:
 	btn_clear_cad.text = "↺ Şasi"
 	btn_clear_cad.pressed.connect(func():
 		config = ROVConfig.create_bluerov2_standard()
+		config.manual_hydrostatic_override = false
+		_last_cad_orient_basis = Basis.IDENTITY
 		selected_kind = "thruster"; selected_idx = 0
 		_rebuild_preview()
 		_sync_ui_from_config()
@@ -685,13 +733,63 @@ func _build_ui() -> void:
 	_center_chk.toggled.connect(func(_b: bool): _on_cad_transform_changed(0))
 	orient_row.add_child(_center_chk)
 
+	var rot_lbl_cad := Label.new()
+	rot_lbl_cad.text = "Hızlı Yön Çevirme (Turuncu Ok = BURUN / Yeşil = ÜST):"
+	rot_lbl_cad.add_theme_font_size_override("font_size", 10)
+	rot_lbl_cad.add_theme_color_override("font_color", CockpitTheme.OCEAN_CYAN)
+	ext_cad_box.add_child(rot_lbl_cad)
+
+	var rot90_row := HBoxContainer.new()
+	rot90_row.add_theme_constant_override("separation", 3)
+	ext_cad_box.add_child(rot90_row)
+	for rspec in [
+		["X+90°", Vector3.RIGHT, PI * 0.5],
+		["X-90°", Vector3.RIGHT, -PI * 0.5],
+		["Y+90°", Vector3.UP, PI * 0.5],
+		["Y-90°", Vector3.UP, -PI * 0.5],
+		["Z+90°", Vector3.BACK, PI * 0.5],
+		["Z-90°", Vector3.BACK, -PI * 0.5],
+	]:
+		var rb := Button.new()
+		rb.text = str(rspec[0])
+		rb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		rb.add_theme_font_size_override("font_size", 10)
+		var r_ax: Vector3 = rspec[1]
+		var r_ang: float = float(rspec[2])
+		rb.pressed.connect(func(): _apply_cad_quarter_turn(r_ax, r_ang))
+		rot90_row.add_child(rb)
+
+	var orient_act_row := HBoxContainer.new()
+	orient_act_row.add_theme_constant_override("separation", 4)
+	ext_cad_box.add_child(orient_act_row)
+
+	var btn_flip_bow := Button.new()
+	btn_flip_bow.text = "⇄ 180° Ön/Arka"
+	btn_flip_bow.add_theme_font_size_override("font_size", 10)
+	btn_flip_bow.pressed.connect(func(): _apply_cad_quarter_turn(Vector3.UP, PI))
+	orient_act_row.add_child(btn_flip_bow)
+
+	var btn_confirm_orient := Button.new()
+	btn_confirm_orient.text = "✓ Yönü Onayla & Motorları Tara"
+	btn_confirm_orient.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_confirm_orient.add_theme_font_size_override("font_size", 10)
+	CockpitTheme.style_action_button(btn_confirm_orient, "green")
+	btn_confirm_orient.pressed.connect(_confirm_orientation_and_rescan)
+	orient_act_row.add_child(btn_confirm_orient)
+
+	_orient_hint_lbl = Label.new()
+	_orient_hint_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_orient_hint_lbl.add_theme_font_size_override("font_size", 10)
+	_orient_hint_lbl.add_theme_color_override("font_color", CockpitTheme.AMBER_WARN)
+	_orient_hint_lbl.visible = false
+	ext_cad_box.add_child(_orient_hint_lbl)
+
 	_grip_chk = CheckBox.new()
 	_grip_chk.text = "Ön Newton Kıskaç Takılı"
 	_grip_chk.toggled.connect(func(b: bool):
 		if not _suppress_ui_events:
-			config.has_gripper = b
-			config.accessories["gripper_type"] = "newton" if b else "none"
-			if config.use_modular_hydrostatics:
+			config.set_front_tool_enabled(b)
+			if config.use_modular_hydrostatics and not config.manual_hydrostatic_override:
 				if config.auto_balance_on_equip:
 					HydrostaticAssemblySolver.auto_balance_config(config, 0.16, config.water_density)
 				else:
@@ -701,7 +799,7 @@ func _build_ui() -> void:
 	)
 	lv.add_child(_grip_chk)
 
-	# Tactical Livery Swatches + Color Picker
+	# Tactical Livery Swatches + Color Picker (Works on built-in ROVs AND all external CAD formats!)
 	var col_row := HBoxContainer.new()
 	col_row.add_theme_constant_override("separation", 4)
 	lv.add_child(col_row)
@@ -720,17 +818,104 @@ func _build_ui() -> void:
 		sb_btn.pressed.connect(func():
 			config.hull_color = sw_c
 			_hull_color_btn.color = sw_c
+			if not config.cad_file_path.is_empty():
+				config.cad_optimization["paint_hull_override"] = true
 			_rebuild_preview()
+			_sync_ui_from_config()
 		)
 		col_row.add_child(sb_btn)
 	_hull_color_btn = ColorPickerButton.new()
-	_hull_color_btn.custom_minimum_size = Vector2(44, 24)
+	_hull_color_btn.custom_minimum_size = Vector2(40, 24)
 	_hull_color_btn.color_changed.connect(func(c: Color):
 		if not _suppress_ui_events:
 			config.hull_color = c
+			if not config.cad_file_path.is_empty():
+				config.cad_optimization["paint_hull_override"] = true
 			_rebuild_preview()
 	)
 	col_row.add_child(_hull_color_btn)
+
+	_btn_reset_hull_col = Button.new()
+	_btn_reset_hull_col.text = "↺"
+	_btn_reset_hull_col.tooltip_text = "Orijinal CAD renklerine dön (Gövde boyasını kaldır)"
+	_btn_reset_hull_col.visible = false
+	_btn_reset_hull_col.pressed.connect(func():
+		config.cad_optimization["paint_hull_override"] = false
+		config.cad_optimization["hull_pbr_finish"] = "auto"
+		_rebuild_preview()
+		_sync_ui_from_config()
+	)
+	col_row.add_child(_btn_reset_hull_col)
+
+	_hull_pbr_row = HBoxContainer.new()
+	_hull_pbr_row.add_theme_constant_override("separation", 4)
+	_hull_pbr_row.visible = false
+	lv.add_child(_hull_pbr_row)
+	var hp_lbl := Label.new()
+	hp_lbl.text = "Gövde PBR:"
+	hp_lbl.add_theme_font_size_override("font_size", 10)
+	_hull_pbr_row.add_child(hp_lbl)
+	_hull_pbr_opt = OptionButton.new()
+	_hull_pbr_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_hull_pbr_opt.add_theme_font_size_override("font_size", 10)
+	for fp in CADPBRPainterScript.FINISH_PRESETS:
+		var fid: String = str(fp["id"])
+		if fid == "custom_paint":
+			continue
+		_hull_pbr_opt.add_item(str(fp["label"]))
+		_hull_pbr_opt.set_item_metadata(_hull_pbr_opt.item_count - 1, fid)
+	_hull_pbr_opt.item_selected.connect(func(sel_i: int):
+		if _suppress_ui_events:
+			return
+		var fid: String = str(_hull_pbr_opt.get_item_metadata(sel_i))
+		config.cad_optimization["hull_pbr_finish"] = fid
+		config.cad_optimization["paint_hull_override"] = (fid != "auto")
+		_rebuild_preview()
+	)
+	_hull_pbr_row.add_child(_hull_pbr_opt)
+
+	# Smart Blender GLB Hardware Replacement & PBR Controls (Visible whenever an external CAD model is loaded!)
+	_cad_glb_swap_box = VBoxContainer.new()
+	_cad_glb_swap_box.add_theme_constant_override("separation", 3)
+	_cad_glb_swap_box.visible = false
+	lv.add_child(_cad_glb_swap_box)
+	CockpitTheme.make_section_header(_cad_glb_swap_box, "AKILLI 3B DONANIM DEĞİŞİMİ & PBR GÖRSEL", false)
+	_chk_swap_thrusters = CheckBox.new()
+	_chk_swap_thrusters.text = "⚡ Motorları 3B GLB ile Değiştir (Mitras/Utras)"
+	_chk_swap_thrusters.add_theme_font_size_override("font_size", 10)
+	_chk_swap_thrusters.toggled.connect(func(v: bool):
+		if _suppress_ui_events: return
+		config.cad_optimization["replace_thrusters_with_glb"] = v
+		_rebuild_preview()
+	)
+	_cad_glb_swap_box.add_child(_chk_swap_thrusters)
+
+	_chk_swap_enclosure = CheckBox.new()
+	_chk_swap_enclosure.text = "🧪 Hazneyi 3B GLB ile Değiştir (Akrilik/Alu)"
+	_chk_swap_enclosure.add_theme_font_size_override("font_size", 10)
+	_chk_swap_enclosure.toggled.connect(func(v: bool):
+		if _suppress_ui_events: return
+		config.cad_optimization["replace_enclosure_with_glb"] = v
+		_rebuild_preview()
+	)
+	_cad_glb_swap_box.add_child(_chk_swap_enclosure)
+
+	_chk_cad_pbr = CheckBox.new()
+	_chk_cad_pbr.text = "✨ Otomatik Gerçekçi PBR Malzemeler"
+	_chk_cad_pbr.add_theme_font_size_override("font_size", 10)
+	_chk_cad_pbr.toggled.connect(func(v: bool):
+		if _suppress_ui_events: return
+		config.cad_optimization["enable_pbr_materials"] = v
+		_rebuild_preview()
+	)
+	_cad_glb_swap_box.add_child(_chk_cad_pbr)
+
+	_cad_encl_info_lbl = Label.new()
+	_cad_encl_info_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_cad_encl_info_lbl.add_theme_font_size_override("font_size", 10)
+	_cad_encl_info_lbl.add_theme_color_override("font_color", CockpitTheme.OCEAN_CYAN)
+	_cad_encl_info_lbl.visible = false
+	_cad_glb_swap_box.add_child(_cad_encl_info_lbl)
 
 	# 1B. Per-Part Material Density, Auto CoG/CoB & Smart Motor/Camera Assignment (Visible when CAD loaded!)
 	_parts_section = VBoxContainer.new()
@@ -782,10 +967,15 @@ func _build_ui() -> void:
 	CockpitTheme.style_action_button(btn_bom, "green")
 	btn_bom.pressed.connect(func():
 		var bud: Dictionary = config.estimate_mass_budget_from_components()
+		config.manual_hydrostatic_override = false
 		config.dry_mass_kg = float(bud["dry_mass_kg"])
 		config.displaced_volume_liters = float(bud["displaced_volume_liters"])
 		config.cog_offset = bud["cog_offset"] as Vector3
 		config.cob_offset = bud["cob_offset"] as Vector3
+		var is_ok: bool = bool(bud.get("sanity_ok", true))
+		if _bom_warn_lbl != null:
+			_bom_warn_lbl.visible = not is_ok
+			_bom_warn_lbl.text = "" if is_ok else ("⚠ " + str(bud.get("warning", "Şüpheli gövde boyutları — birim ölçeğini kontrol edin.")))
 		_rebuild_markers_only()
 		_sync_ui_from_config()
 	)
@@ -800,8 +990,16 @@ func _build_ui() -> void:
 	)
 	auto_row.add_child(btn_hydro_est)
 
+	_bom_warn_lbl = Label.new()
+	_bom_warn_lbl.visible = false
+	_bom_warn_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_bom_warn_lbl.add_theme_font_size_override("font_size", 10)
+	_bom_warn_lbl.add_theme_color_override("font_color", CockpitTheme.AMBER_WARN)
+	lv.add_child(_bom_warn_lbl)
+
 	_mass_spin = _add_labeled_spin(lv, "Kuru Kütle (kg):", 0.5, 350.0, 0.1, func(v: float):
 		config.dry_mass_kg = v
+		config.manual_hydrostatic_override = true
 		_refresh_engineering_report()
 	)
 
@@ -816,12 +1014,14 @@ func _build_ui() -> void:
 	_vol_spin.value_changed.connect(func(v: float):
 		if not _suppress_ui_events:
 			config.displaced_volume_liters = v
+			config.manual_hydrostatic_override = true
 			_refresh_engineering_report()
 	)
 	vol_row.add_child(_vol_spin)
 	var btn_auto_vol := Button.new()
 	btn_auto_vol.text = "CAD'den"
 	btn_auto_vol.pressed.connect(func():
+		config.manual_hydrostatic_override = false
 		config.displaced_volume_liters = max(0.5, _last_cad_volume_l)
 		config.cob_offset = _last_cad_cob
 		_rebuild_markers_only()
@@ -831,6 +1031,7 @@ func _build_ui() -> void:
 
 	_crush_spin = _add_labeled_spin(lv, "Ezilme Derinliği Limiti (m):", 20.0, 1000.0, 10.0, func(v: float):
 		config.crush_depth_m = v
+		config.manual_hydrostatic_override = true
 		_refresh_engineering_report()
 	)
 
@@ -878,10 +1079,12 @@ func _build_ui() -> void:
 	var right_panel := PanelContainer.new()
 	_right_panel_ref = right_panel
 	right_panel.set_anchors_preset(Control.PRESET_RIGHT_WIDE)
-	right_panel.offset_top = 54.0
+	right_panel.offset_top = 56.0
 	right_panel.offset_bottom = -28.0
-	right_panel.offset_left = -370.0
-	CockpitTheme.style_cockpit_glass(right_panel, "red", 8)
+	right_panel.offset_left = -374.0
+	right_panel.offset_right = -10.0
+	CockpitTheme.style_cockpit_glass(right_panel, "cyan", 8)
+	CockpitTheme.attach_corner_frame(right_panel, Color(0.34, 0.84, 0.97, 0.68), 10.0, 1.6)
 	_root_ui.add_child(right_panel)
 
 	var right_scroll := ScrollContainer.new()
@@ -894,6 +1097,43 @@ func _build_ui() -> void:
 	right_scroll.add_child(rv)
 
 	CockpitTheme.make_section_header(rv, "4. HAZIR İTİCİ MOTOR ŞABLONLARI", true)
+
+	var as_lbl := Label.new()
+	as_lbl.text = "Bu araç hangi ArduSub diziliminde? (CAD konumlarını korur):"
+	as_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	as_lbl.add_theme_font_size_override("font_size", 10)
+	as_lbl.add_theme_color_override("font_color", CockpitTheme.OCEAN_CYAN)
+	rv.add_child(as_lbl)
+
+	_ardusub_frame_opt = OptionButton.new()
+	_ardusub_frame_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for fspec in ArduSubLayoutMatcherRef.get_frame_options():
+		_ardusub_frame_opt.add_item(str(fspec["name"]), int(fspec["id"]))
+	_ardusub_frame_opt.select(1) # Vectored (BlueROV2 Standart 6)
+	rv.add_child(_ardusub_frame_opt)
+
+	var btn_apply_match := Button.new()
+	btn_apply_match.text = "⚡ Konumları Koru & Açıları Hizala"
+	CockpitTheme.style_action_button(btn_apply_match, "green")
+	btn_apply_match.pressed.connect(func():
+		var fid: int = _ardusub_frame_opt.get_selected_id() if _ardusub_frame_opt != null else 1
+		apply_ardusub_layout_match(fid)
+	)
+	rv.add_child(btn_apply_match)
+
+	_ardusub_match_lbl = Label.new()
+	_ardusub_match_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_ardusub_match_lbl.add_theme_font_size_override("font_size", 10)
+	_ardusub_match_lbl.add_theme_color_override("font_color", CockpitTheme.GREEN_BRIGHT)
+	_ardusub_match_lbl.visible = false
+	rv.add_child(_ardusub_match_lbl)
+
+	var reset_sub_lbl := Label.new()
+	reset_sub_lbl.text = "Sıfırdan Şablon Yerleştir (Konumları Sıfırlar):"
+	reset_sub_lbl.add_theme_font_size_override("font_size", 10)
+	reset_sub_lbl.add_theme_color_override("font_color", CockpitTheme.TEXT_SECONDARY)
+	rv.add_child(reset_sub_lbl)
+
 	var preset_grid := HBoxContainer.new()
 	rv.add_child(preset_grid)
 	var b_v6 := Button.new()
@@ -998,7 +1238,7 @@ func _build_ui() -> void:
 		qb.text = str(pair[0])
 		qb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var ang: Vector3 = pair[1]
-		qb.pressed.connect(func(): _rot_x.value = ang.x; _rot_y.value = ang.y; _rot_z.value = ang.z)
+		qb.pressed.connect(func(): _rot_x.value = ang.x; _rot_y.value = ang.y)
 		quick_dir_row.add_child(qb)
 
 	_thruster_props_box = VBoxContainer.new()
@@ -1012,11 +1252,9 @@ func _build_ui() -> void:
 	mp_row.add_child(mpl)
 	_motor_preset_opt = OptionButton.new()
 	_motor_preset_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_motor_preset_opt.add_item("T200 Standart (5.25 kgf)", 0)
-	_motor_preset_opt.add_item("T500 Ağır İş (16.1 kgf)", 1)
-	_motor_preset_opt.add_item("M100 Mikro (2.35 kgf)", 2)
-	_motor_preset_opt.add_item("MITRAS Taktik (6.20 kgf)", 3)
-	_motor_preset_opt.add_item("UTRAS Taktik (5.60 kgf)", 4)
+	for model in ROVConfig.THRUSTER_LIBRARY:
+		var spec: Dictionary = ROVConfig.THRUSTER_LIBRARY[model]
+		_motor_preset_opt.add_item("%s (%.2f kgf)" % [model, float(spec["fwd_kgf"])])
 	_motor_preset_opt.item_selected.connect(_on_motor_preset_changed)
 	mp_row.add_child(_motor_preset_opt)
 
@@ -1026,19 +1264,39 @@ func _build_ui() -> void:
 	_thruster_props_box.add_child(verify_row)
 
 	var btn_flip180 := Button.new()
-	btn_flip180.text = "⇄ Üfleme Ters (180°)"
+	btn_flip180.text = "⇄ 180°"
 	btn_flip180.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_flip180.add_theme_font_size_override("font_size", 10)
 	btn_flip180.tooltip_text = "Mavi su üfleme ve yeşil itki yönünü 180° ters çevirir"
 	btn_flip180.pressed.connect(_flip_selected_thruster_180)
 	verify_row.add_child(btn_flip180)
 
 	var btn_rot90 := Button.new()
-	btn_rot90.text = "↻ 90° Eksen"
+	btn_rot90.text = "↻ 90°"
+	btn_rot90.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_rot90.add_theme_font_size_override("font_size", 10)
+	btn_rot90.tooltip_text = "Seçili motor yönünü 90° döndürür"
 	btn_rot90.pressed.connect(_rotate_selected_thruster_90)
 	verify_row.add_child(btn_rot90)
 
+	var btn_snap_ax := Button.new()
+	btn_snap_ax.text = "⌖ Hizala"
+	btn_snap_ax.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_snap_ax.add_theme_font_size_override("font_size", 10)
+	btn_snap_ax.tooltip_text = "Seçili motor açısını en yakın 45°/90° ArduSub eksenine oturtur"
+	btn_snap_ax.pressed.connect(func():
+		if selected_kind == "thruster" and selected_idx >= 0 and selected_idx < config.thrusters.size():
+			config.thrusters[selected_idx] = ArduSubLayoutMatcherRef.snap_single_thruster_to_nearest_axis(config.thrusters[selected_idx])
+			_rebuild_preview()
+			_sync_ui_from_config()
+	)
+	verify_row.add_child(btn_snap_ax)
+
 	var btn_blow_test := Button.new()
-	btn_blow_test.text = "▶ 3D Üfle Test"
+	btn_blow_test.text = "▶ Test"
+	btn_blow_test.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_blow_test.add_theme_font_size_override("font_size", 10)
+	btn_blow_test.tooltip_text = "3B üfleme yönü testi"
 	CockpitTheme.style_action_button(btn_blow_test, "green")
 	btn_blow_test.pressed.connect(_start_selected_thruster_blow_test)
 	verify_row.add_child(btn_blow_test)
@@ -1048,6 +1306,40 @@ func _build_ui() -> void:
 	arrow_legend.add_theme_font_size_override("font_size", 10)
 	arrow_legend.add_theme_color_override("font_color", CockpitTheme.TEXT_SECONDARY)
 	_thruster_props_box.add_child(arrow_legend)
+
+	var roll_lbl := Label.new()
+	roll_lbl.text = "Braket / Gövde Yönü (Roll Z° — İtki Değişmez):"
+	roll_lbl.add_theme_font_size_override("font_size", 10)
+	roll_lbl.add_theme_color_override("font_color", CockpitTheme.OCEAN_CYAN)
+	_thruster_props_box.add_child(roll_lbl)
+
+	var roll_row := HBoxContainer.new()
+	roll_row.add_theme_constant_override("separation", 3)
+	_thruster_props_box.add_child(roll_row)
+	for rpair in [["↑ Üst", 0.0], ["← Sol", 90.0], ["→ Sağ", -90.0], ["↓ Alt", 180.0]]:
+		var rb := Button.new()
+		rb.text = str(rpair[0])
+		rb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		rb.add_theme_font_size_override("font_size", 10)
+		rb.tooltip_text = "Motor braketini %+.0f° roll konumuna çevirir (itki vektörü değişmez)" % float(rpair[1])
+		var target_roll: float = float(rpair[1])
+		rb.pressed.connect(func(): _set_selected_thruster_roll_deg(target_roll))
+		roll_row.add_child(rb)
+
+	var rb_step := Button.new()
+	rb_step.text = "⟳ +90°"
+	rb_step.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	rb_step.add_theme_font_size_override("font_size", 10)
+	rb_step.tooltip_text = "Motor gövdesini itki ekseni etrafında +90° çevirir (itki vektörü değişmez)"
+	rb_step.pressed.connect(func(): _step_selected_thruster_roll_deg(90.0))
+	roll_row.add_child(rb_step)
+
+	var btn_auto_bracket := Button.new()
+	btn_auto_bracket.text = "⌖ Braketi CAD Plakasına Oto Hizala"
+	btn_auto_bracket.add_theme_font_size_override("font_size", 10)
+	btn_auto_bracket.tooltip_text = "Seçili motorun braketini en yakın CAD sabitleme plakasına otomatik yönlendirir"
+	btn_auto_bracket.pressed.connect(_auto_align_selected_thruster_bracket)
+	_thruster_props_box.add_child(btn_auto_bracket)
 
 	var sp_row := HBoxContainer.new()
 	_thruster_props_box.add_child(sp_row)
@@ -1081,8 +1373,8 @@ func _build_ui() -> void:
 	_cad_dialog = FileDialog.new()
 	_cad_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 	_cad_dialog.access = FileDialog.ACCESS_FILESYSTEM
-	_cad_dialog.title = "3D CAD ROV Modeli Seç (.STEP / .STP / .STL / .OBJ / .GLB / .GLTF)"
-	_cad_dialog.filters = PackedStringArray(["*.step, *.STEP, *.stp, *.STP, *.stl, *.STL, *.obj, *.OBJ, *.glb, *.GLB, *.gltf, *.GLTF ; 3D CAD Modelleri"])
+	_cad_dialog.title = "3D CAD ROV Modeli Seç (.GLB / .3MF / .STEP / .STL / .OBJ)"
+	_cad_dialog.filters = PackedStringArray(["*.glb, *.GLB, *.gltf, *.GLTF, *.3mf, *.3MF, *.step, *.STEP, *.stp, *.STP, *.stl, *.STL, *.obj, *.OBJ ; 3D CAD Modelleri"])
 	_cad_dialog.file_selected.connect(_on_cad_file_picked)
 	_root_ui.add_child(_cad_dialog)
 
@@ -1094,6 +1386,8 @@ func _build_ui() -> void:
 	_save_dialog.current_dir = ProjectSettings.globalize_path("user://designs")
 	_save_dialog.file_selected.connect(func(p: String):
 		var out_p: String = p if p.ends_with(".rov.json") else p + ".rov.json"
+		config.custom_design_path = out_p
+		config.saved_timestamp = int(Time.get_unix_time_from_system())
 		if config.save_to_file(out_p) == OK:
 			design_saved.emit(out_p)
 	)
@@ -1184,12 +1478,14 @@ func switch_workshop_tab(tab_idx: int) -> void:
 		_viewport_area.offset_right = -374.0 if is_mech else (-384.0 if is_bal else -480.0)
 	if _virtual_stick_overlay_3d != null and not is_sw:
 		_virtual_stick_overlay_3d.visible = false
+	if _orient_axes_root != null:
+		_orient_axes_root.visible = is_mech and (config != null and not config.cad_file_path.is_empty())
 	if _tab_btn_mech != null:
-		CockpitTheme.style_action_button(_tab_btn_mech, "charcoal" if is_mech else "dark")
+		CockpitTheme.style_ocean_button(_tab_btn_mech, "tab_active" if is_mech else "tab_idle")
 	if _tab_btn_bal != null:
-		CockpitTheme.style_action_button(_tab_btn_bal, "charcoal" if is_bal else "dark")
+		CockpitTheme.style_ocean_button(_tab_btn_bal, "tab_active" if is_bal else "tab_idle")
 	if _tab_btn_sw != null:
-		CockpitTheme.style_action_button(_tab_btn_sw, "charcoal" if is_sw else "dark")
+		CockpitTheme.style_ocean_button(_tab_btn_sw, "tab_active" if is_sw else "tab_idle")
 	# Hide thruster arrows/M-badges on Tab 2 (Balance) so the user sees the clean Blender ROV!
 	if _preview_root != null:
 		for ch in _preview_root.get_children():
@@ -1200,9 +1496,15 @@ func switch_workshop_tab(tab_idx: int) -> void:
 
 func _on_chassis_archetype_selected(idx: int) -> void:
 	if _suppress_ui_events: return
-	var map_v := ["bluerov2_std", "bluerov2_heavy", "torpedo_hybrid", "goliath_catamaran", "micro_observer"]
+	var map_v := ["bluerov2_std", "bluerov2_heavy", "torpedo_hybrid", "goliath_catamaran", "micro_observer"] + ROVConfig.EXPEDITION.keys()
 	if idx >= 0 and idx < map_v.size():
+		var previous := config
 		config = ROVConfig.create_by_variant(map_v[idx])
+		if previous != null:
+			config.tether_type = previous.tether_type
+			config.tether_enabled = previous.tether_enabled
+		config.manual_hydrostatic_override = false
+		_last_cad_orient_basis = Basis.IDENTITY
 		selected_kind = "thruster"; selected_idx = 0
 		_rebuild_preview(); _sync_ui_from_config()
 
@@ -1223,15 +1525,9 @@ func _on_parametric_dim_edited(_v: float) -> void:
 func _on_motor_preset_changed(idx: int) -> void:
 	if _suppress_ui_events or selected_kind != "thruster" or selected_idx >= config.thrusters.size():
 		return
-	var names := ["T200", "T500", "M100", "MITRAS", "UTRAS"]
-	var mdl: String = names[clampi(idx, 0, names.size() - 1)]
-	var spec: Dictionary = ROVConfig.THRUSTER_LIBRARY[mdl]
-	var t: Dictionary = config.thrusters[selected_idx]
-	t["model"] = mdl
-	t["max_thrust_fwd_kgf"] = float(spec["fwd_kgf"])
-	t["max_thrust_rev_kgf"] = float(spec["rev_kgf"])
-	t["max_current_a"] = float(spec["max_a"])
-	t["exit_vel_mps"] = float(spec["exit_vel"])
+	var names := ROVConfig.THRUSTER_LIBRARY.keys()
+	var mdl: String = str(names[clampi(idx, 0, names.size() - 1)])
+	ROVConfig._apply_motor_rating(config.thrusters[selected_idx], mdl)
 	_rebuild_preview()
 	_sync_ui_from_config()
 
@@ -1240,10 +1536,23 @@ func _flip_selected_thruster_180() -> void:
 	if selected_kind != "thruster" or selected_idx < 0 or selected_idx >= config.thrusters.size():
 		return
 	var t: Dictionary = config.thrusters[selected_idx]
+	var old_r: Array = t.get("rotation_deg", [0.0, 0.0, 0.0])
+	var old_rz: float = float(old_r[2]) if old_r.size() > 2 else 0.0
+	var old_md: Vector3 = Vector3.ZERO
+	var md_raw: Variant = t.get("cad_mount_dir", null)
+	if md_raw is Array and (md_raw as Array).size() >= 3:
+		old_md = Vector3(float(md_raw[0]), float(md_raw[1]), float(md_raw[2]))
+	elif absf(old_rz) > 1.0:
+		var ob := Basis.from_euler(Vector3(deg_to_rad(float(old_r[0])), deg_to_rad(float(old_r[1])), deg_to_rad(old_rz)), EULER_ORDER_YXZ)
+		old_md = ob * Vector3.UP
 	var cur_dir: Vector3 = ROVConfig.get_thruster_force_dir_local(t)
 	var flipped: Vector3 = -cur_dir
 	var new_rot: Vector3 = CADOptimizer.thrust_dir_to_euler_deg(flipped)
-	t["rotation_deg"] = [new_rot.x, new_rot.y, new_rot.z]
+	var new_rz: float = CADOptimizer.compute_roll_deg_for_mount_dir(new_rot.x, new_rot.y, old_md) if old_md.length_squared() > 1e-6 else 0.0
+	t["rotation_deg"] = [new_rot.x, new_rot.y, new_rz]
+	if old_md.length_squared() > 1e-6:
+		old_md = old_md.normalized()
+		t["cad_mount_dir"] = [old_md.x, old_md.y, old_md.z]
 	_rebuild_preview()
 	_sync_ui_from_config()
 
@@ -1253,8 +1562,81 @@ func _rotate_selected_thruster_90() -> void:
 		return
 	var t: Dictionary = config.thrusters[selected_idx]
 	var r: Array = t.get("rotation_deg", [0.0, 0.0, 0.0])
-	var new_y: float = wrapf(float(r[1]) + 90.0, -180.0, 180.0)
-	t["rotation_deg"] = [float(r[0]), new_y, float(r[2])]
+	var rx: float = float(r[0]) if r.size() > 0 else 0.0
+	var new_y: float = wrapf((float(r[1]) if r.size() > 1 else 0.0) + 90.0, -180.0, 180.0)
+	var rz: float = float(r[2]) if r.size() > 2 else 0.0
+	t["rotation_deg"] = [rx, new_y, rz]
+	var nb := Basis.from_euler(Vector3(deg_to_rad(rx), deg_to_rad(new_y), deg_to_rad(rz)), EULER_ORDER_YXZ)
+	var nup: Vector3 = (nb * Vector3.UP).normalized()
+	t["cad_mount_dir"] = [nup.x, nup.y, nup.z]
+	_rebuild_preview()
+	_sync_ui_from_config()
+
+
+func _set_selected_thruster_roll_deg(roll_deg: float) -> void:
+	if selected_kind != "thruster" or selected_idx < 0 or selected_idx >= config.thrusters.size():
+		return
+	var t: Dictionary = config.thrusters[selected_idx]
+	var r: Array = t.get("rotation_deg", [0.0, 0.0, 0.0])
+	var rx: float = float(r[0]) if r.size() > 0 else 0.0
+	var ry: float = float(r[1]) if r.size() > 1 else 0.0
+	var rz: float = wrapf(roll_deg, -180.0, 180.0)
+	if rz <= -179.9:
+		rz = 180.0
+	if absf(rz) < 0.01:
+		rz = 0.0
+	t["rotation_deg"] = [rx, ry, rz]
+	var nb := Basis.from_euler(Vector3(deg_to_rad(rx), deg_to_rad(ry), deg_to_rad(rz)), EULER_ORDER_YXZ)
+	var nup: Vector3 = (nb * Vector3.UP).normalized()
+	t["cad_mount_dir"] = [nup.x, nup.y, nup.z]
+	_rebuild_preview()
+	_sync_ui_from_config()
+
+
+func _step_selected_thruster_roll_deg(delta_deg: float) -> void:
+	if selected_kind != "thruster" or selected_idx < 0 or selected_idx >= config.thrusters.size():
+		return
+	var t: Dictionary = config.thrusters[selected_idx]
+	var r: Array = t.get("rotation_deg", [0.0, 0.0, 0.0])
+	var cur_rz: float = float(r[2]) if r.size() > 2 else 0.0
+	_set_selected_thruster_roll_deg(cur_rz + delta_deg)
+
+
+func _auto_align_selected_thruster_bracket() -> void:
+	if selected_kind != "thruster" or selected_idx < 0 or selected_idx >= config.thrusters.size():
+		return
+	if _cad_parts.is_empty():
+		return
+	var t: Dictionary = config.thrusters[selected_idx]
+	var pos_v: Vector3 = ROVConfig.get_thruster_pos_local(t)
+	var dir_v: Vector3 = ROVConfig.get_thruster_force_dir_local(t)
+	var hp: String = str(t.get("cad_housing_part", ""))
+	var asm_root: String = CADOptimizer._extract_thruster_asm_root(hp)
+	var all_set: Dictionary = {}
+	var mem_set: Dictionary = {}
+	for cl in _cad_clusters:
+		var is_mine: bool = (not hp.is_empty() and str(cl.get("housing_part", "")) == hp)
+		for mi in (cl.get("member_indices", []) as Array):
+			all_set[int(mi)] = true
+			if is_mine:
+				mem_set[int(mi)] = true
+	var m_res: Dictionary = CADOptimizer.estimate_thruster_mount_dir(pos_v, dir_v, asm_root, mem_set, _cad_parts, all_set)
+	var mdir: Vector3 = m_res["mount_dir"] as Vector3
+	if mdir.length_squared() < 1e-6:
+		if _parts_status_lbl != null:
+			_parts_status_lbl.text = "Bu motorun çevresinde CAD sabitleme plakası bulunamadı."
+		return
+	var r: Array = t.get("rotation_deg", [0.0, 0.0, 0.0])
+	var rx: float = float(r[0]) if r.size() > 0 else 0.0
+	var ry: float = float(r[1]) if r.size() > 1 else 0.0
+	var new_rz: float = CADOptimizer.compute_roll_deg_for_mount_dir(rx, ry, mdir)
+	t["rotation_deg"] = [rx, ry, new_rz]
+	t["cad_mount_dir"] = [mdir.x, mdir.y, mdir.z]
+	var bnames: Array[String] = m_res["bracket_part_names"] as Array[String]
+	if not bnames.is_empty():
+		t["cad_bracket_parts"] = bnames
+	if _parts_status_lbl != null:
+		_parts_status_lbl.text = "⌖ M%d braketi CAD plakasına hizalandı (Roll Z = %+.1f°)." % [selected_idx + 1, new_rz]
 	_rebuild_preview()
 	_sync_ui_from_config()
 
@@ -1322,6 +1704,7 @@ func _populate_sample_cads() -> void:
 	_sample_cad_opt.clear()
 	_sample_cad_opt.add_item("-- Örnek CAD Seç --", 0)
 	var samples := [
+		["Taktik-6 Mitras Montaj (.3MF FreeCAD'siz)", "res://sample_cad/taktik_rov_3mf.3mf", false, -1.0],
 		["Kustom-8 Mitras Full Montaj (.STEP 51 Parça)", "res://sample_cad/kustom8_mitras_full_montaj.step", false, -1.0],
 		["Taktik ROV Montaj (Çok Parçalı .STEP)", "res://sample_cad/taktik_rov_montaj.step", false, -1.0],
 		["X-ROV Vectored (mm, Z-Up STL)", "res://sample_cad/xrov_vectored_sasi_mm.stl", true, -1.0],
@@ -1336,7 +1719,7 @@ func _populate_sample_cads() -> void:
 func _on_files_dropped(files: PackedStringArray) -> void:
 	if not visible or files.is_empty():
 		return
-	var cad_exts := ["step", "stp", "stl", "obj", "glb", "gltf"]
+	var cad_exts := ["glb", "gltf", "3mf", "step", "stp", "stl", "obj"]
 	var sw_exts := ["param", "parm", "apj", "hex", "bin", "cpp", "lua"]
 	for fpath in files:
 		var ext: String = fpath.get_extension().to_lower()
@@ -1354,7 +1737,11 @@ func _on_files_dropped(files: PackedStringArray) -> void:
 func apply_parts_mass_balance() -> Dictionary:
 	if _cad_parts.is_empty():
 		return {}
+	config.manual_hydrostatic_override = false
 	var bal: Dictionary = CADImporter.compute_assembly_mass_balance(_cad_parts, config.water_density)
+	var deck_bounds: Vector2 = CADOptimizer.estimate_chassis_deck_bounds_y(_cad_parts, _cad_hull_aabb)
+	config.set_meta("cad_deck_bottom_y", deck_bounds.x)
+	config.set_meta("cad_deck_top_y", deck_bounds.y)
 	config.cad_base_mass_kg = maxf(0.5, float(bal["dry_mass_kg"]))
 	config.cad_base_volume_l = maxf(0.2, float(bal["displaced_volume_liters"]))
 	config.cad_base_cog = bal["cog_offset"] as Vector3
@@ -1398,11 +1785,53 @@ func auto_assign_components_from_parts() -> Dictionary:
 		config.cameras.clear()
 		for cd in det_c:
 			config.cameras.append(cd)
+	var sug_fid: int = ArduSubLayoutMatcherRef.suggest_frame_for_thrusters(config.thrusters)
+	if _ardusub_frame_opt != null:
+		var sidx: int = _ardusub_frame_opt.get_item_index(sug_fid)
+		if sidx >= 0:
+			_ardusub_frame_opt.select(sidx)
+		if _ardusub_match_lbl != null and not det_t.is_empty():
+			var sug_name: String = _ardusub_frame_opt.get_item_text(sidx) if sidx >= 0 else ""
+			_ardusub_match_lbl.visible = true
+			_ardusub_match_lbl.add_theme_color_override("font_color", CockpitTheme.AMBER_WARN)
+			_ardusub_match_lbl.text = "💡 Önerilen dizilim: %s. Açılar eğriyse 'Konumları Koru & Açıları Hizala' tıklayın." % sug_name
 	if _parts_status_lbl != null:
 		_parts_status_lbl.text = "Akıllı Kümeleme: %d motor (nozul+pervane), %d kamera algılandı!" % [det_t.size(), det_c.size()]
 	_rebuild_preview()
 	_sync_ui_from_config()
 	return det
+
+
+func apply_ardusub_layout_match(frame_id: int) -> Dictionary:
+	if config == null:
+		return {"ok": false}
+	var res: Dictionary = ArduSubLayoutMatcherRef.apply_frame_layout_preserving_positions(config.thrusters, frame_id)
+	if not bool(res.get("ok", false)):
+		if _ardusub_match_lbl != null:
+			_ardusub_match_lbl.visible = true
+			_ardusub_match_lbl.add_theme_color_override("font_color", CockpitTheme.RED_BRIGHT)
+			_ardusub_match_lbl.text = str(res.get("message", "Eşleştirme başarısız."))
+		return res
+	var new_t: Array[Dictionary] = []
+	for td in (res.get("thrusters", []) as Array):
+		if td is Dictionary:
+			new_t.append(td as Dictionary)
+	config.thrusters = new_t
+	config.ardusub_software["frame_config"] = frame_id
+	if _ardusub_match_lbl != null:
+		_ardusub_match_lbl.visible = true
+		_ardusub_match_lbl.add_theme_color_override(
+			"font_color",
+			CockpitTheme.GREEN_BRIGHT if int(res["matched_count"]) == int(res["expected_count"]) else CockpitTheme.AMBER_WARN
+		)
+		_ardusub_match_lbl.text = str(res.get("message", ""))
+	if _parts_status_lbl != null:
+		_parts_status_lbl.text = str(res.get("message", ""))
+	selected_kind = "thruster"
+	selected_idx = 0
+	_rebuild_preview()
+	_sync_ui_from_config()
+	return res
 
 
 func _rebuild_parts_ui() -> void:
@@ -1417,48 +1846,134 @@ func _rebuild_parts_ui() -> void:
 	if _parts_status_lbl != null and _parts_status_lbl.text.is_empty():
 		_parts_status_lbl.text = "%d alt parça algılandı. Malzeme seçin veya MOTOR/KAMERA atayın." % _cad_parts.size()
 
+	# Group identical decoded base names so repeated fasteners/hardware show as "İsim × N"
+	var group_order: Array[String] = []
+	var groups: Dictionary = {}
 	for i in range(_cad_parts.size()):
 		var p: Dictionary = _cad_parts[i]
 		# Keep Parts Material list tidy by skipping hidden micro-fasteners (still editable via Optimization Modal!)
 		if int(p.get("vis_class", 0)) == CADOptimizer.PartVisClass.HIDE_FASTENER and not bool(p.get("render_visible", true)):
 			continue
-		var pname: String = str(p.get("name", "PARCA_%d" % (i + 1)))
-		var vol_l: float = float(p.get("volume_liters", 0.0))
+		var raw_name: String = str(p.get("name", "PARCA_%d" % (i + 1)))
+		var decoded_full: String = CADOptimizer.decode_iso10303_escapes(raw_name)
+		var leaf: String = decoded_full.substr(decoded_full.rfind("/") + 1) if decoded_full.rfind("/") >= 0 else decoded_full
+		var base_name: String = leaf
+		var colon_i: int = base_name.rfind(":")
+		if colon_i > 0:
+			var suffix_s: String = base_name.substr(colon_i + 1).strip_edges()
+			if suffix_s.is_valid_int():
+				base_name = base_name.substr(0, colon_i).strip_edges()
+		var encl_tag: String = " [İÇ]" if int(p.get("role_physics", 0)) == CADOptimizer.PhysicsRole.ENCLOSED_MASS_ONLY else ""
+		var gkey: String = "%s|%s|%d" % [base_name, encl_tag, int(p.get("material_preset_idx", 2))]
+		if not groups.has(gkey):
+			group_order.append(gkey)
+			groups[gkey] = {
+				"base_name": base_name,
+				"encl_tag": encl_tag,
+				"indices": [],
+				"vol_l": 0.0,
+				"sample_names": [],
+			}
+		var g: Dictionary = groups[gkey] as Dictionary
+		(g["indices"] as Array).append(i)
+		g["vol_l"] = float(g["vol_l"]) + float(p.get("volume_liters", 0.0))
+		if (g["sample_names"] as Array).size() < 4:
+			(g["sample_names"] as Array).append(decoded_full)
+
+	for gkey in group_order:
+		var g: Dictionary = groups[gkey] as Dictionary
+		var indices: Array = g["indices"] as Array
+		var first_idx: int = int(indices[0])
+		var first_p: Dictionary = _cad_parts[first_idx]
+		var base_name: String = str(g["base_name"])
+		var encl_tag: String = str(g["encl_tag"])
+		var vol_l: float = float(g["vol_l"])
+		var cnt: int = indices.size()
+		var first_name: String = CADOptimizer.decode_iso10303_escapes(str(first_p.get("name", base_name)))
 
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 3)
 
-		var leaf: String = pname.substr(pname.rfind("/") + 1) if pname.rfind("/") >= 0 else pname
-		var encl_tag: String = " [İÇ]" if int(p.get("role_physics", 0)) == CADOptimizer.PhysicsRole.ENCLOSED_MASS_ONLY else ""
 		var lbl := Label.new()
-		lbl.text = "%s%s (%.2fL)" % [leaf.left(11), encl_tag, vol_l]
-		lbl.tooltip_text = pname
-		lbl.custom_minimum_size = Vector2(130, 0)
+		lbl.text = ("%s × %d%s (%.2fL)" % [base_name, cnt, encl_tag, vol_l]) if cnt > 1 else ("%s%s (%.2fL)" % [base_name, encl_tag, vol_l])
+		lbl.tooltip_text = "\n".join(PackedStringArray(g["sample_names"] as Array))
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lbl.custom_minimum_size = Vector2(92, 0)
+		lbl.clip_text = true
+		lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		lbl.add_theme_font_size_override("font_size", 10)
 		row.add_child(lbl)
 
 		var mat_opt := OptionButton.new()
 		mat_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		mat_opt.custom_minimum_size = Vector2(76, 0)
+		mat_opt.clip_text = true
 		mat_opt.add_theme_font_size_override("font_size", 10)
 		for mp_i in range(CADImporter.MATERIAL_PRESETS.size()):
 			var mp: Dictionary = CADImporter.MATERIAL_PRESETS[mp_i]
 			mat_opt.add_item(str(mp["label"]).split(" (")[0], mp_i)
-		mat_opt.select(clampi(int(p.get("material_preset_idx", 2)), 0, CADImporter.MATERIAL_PRESETS.size() - 1))
-		var p_idx: int = i
-		var p_key: String = "%s::%s" % [config.cad_file_path, pname]
+		mat_opt.select(clampi(int(first_p.get("material_preset_idx", 2)), 0, CADImporter.MATERIAL_PRESETS.size() - 1))
+		var grp_indices: Array = indices.duplicate()
 		mat_opt.item_selected.connect(func(sel_m: int):
 			var d_val: float = float(CADImporter.MATERIAL_PRESETS[sel_m]["density"])
-			_cad_parts[p_idx]["material_preset_idx"] = sel_m
-			_cad_parts[p_idx]["density_kg_m3"] = d_val
-			_part_density_cache[p_key] = [sel_m, d_val]
+			for p_idx_v in grp_indices:
+				var pi: int = int(p_idx_v)
+				_cad_parts[pi]["material_preset_idx"] = sel_m
+				_cad_parts[pi]["density_kg_m3"] = d_val
+				var pn_k: String = "%s::%s" % [config.cad_file_path, str(_cad_parts[pi].get("name", ""))]
+				_part_density_cache[pn_k] = [sel_m, d_val]
 		)
 		row.add_child(mat_opt)
+
+		var pbr_opt := OptionButton.new()
+		pbr_opt.custom_minimum_size = Vector2(66, 0)
+		pbr_opt.clip_text = true
+		pbr_opt.tooltip_text = "Bu parça grubunun PBR yüzey / boyasını seç"
+		pbr_opt.add_theme_font_size_override("font_size", 10)
+		var short_finishes := [
+			["auto", "🎨 Oto"],
+			["hull_paint", "Kaporta"],
+			["alu_silver", "Alu 6061"],
+			["alu_black", "Elok.Siyah"],
+			["alu_titanium", "Titanyum"],
+			["alu_red", "Elok.Kızıl"],
+			["alu_blue", "Elok.Mavi"],
+			["stainless", "Çelik 316"],
+			["carbon", "Karbon"],
+			["foam_paint", "Köpük"],
+			["foam_yellow", "Sarı Köpük"],
+			["acrylic_clear", "Akrilik"],
+			["hdpe_dark", "HDPE"],
+			["brass", "Pirinç"],
+		]
+		var ov_key: String = CADPBRPainterScript.get_base_leaf_name(str(first_p.get("name", base_name)))
+		var cur_ov_map: Dictionary = config.cad_optimization.get("part_pbr_overrides", {}) as Dictionary
+		var cur_fin: String = str(cur_ov_map.get(ov_key, "auto"))
+		var sel_fin_i: int = 0
+		for sf_i in range(short_finishes.size()):
+			pbr_opt.add_item(str(short_finishes[sf_i][1]))
+			pbr_opt.set_item_metadata(sf_i, str(short_finishes[sf_i][0]))
+			if str(short_finishes[sf_i][0]) == cur_fin:
+				sel_fin_i = sf_i
+		pbr_opt.select(sel_fin_i)
+		var ov_key_cap: String = ov_key
+		pbr_opt.item_selected.connect(func(fi: int):
+			var chosen_f: String = str(pbr_opt.get_item_metadata(fi))
+			var ovs: Dictionary = config.cad_optimization.get("part_pbr_overrides", {}) as Dictionary
+			if chosen_f == "auto":
+				ovs.erase(ov_key_cap)
+			else:
+				ovs[ov_key_cap] = chosen_f
+			config.cad_optimization["part_pbr_overrides"] = ovs
+			_rebuild_preview()
+		)
+		row.add_child(pbr_opt)
 
 		var btn_m := Button.new()
 		btn_m.text = "⚙"
 		btn_m.tooltip_text = "Bu parçayı İtici Motor yap"
 		btn_m.pressed.connect(func():
-			var td: Dictionary = CADImporter.make_thruster_from_part(_cad_parts[p_idx], config.thrusters.size())
+			var td: Dictionary = CADImporter.make_thruster_from_part(_cad_parts[first_idx], config.thrusters.size())
 			config.thrusters.append(td)
 			selected_kind = "thruster"
 			selected_idx = config.thrusters.size() - 1
@@ -1471,12 +1986,12 @@ func _rebuild_parts_ui() -> void:
 		btn_c.text = "📷"
 		btn_c.tooltip_text = "Bu parçayı FPV Kamera konumu yap"
 		btn_c.pressed.connect(func():
-			var cent: Vector3 = _cad_parts[p_idx].get("centroid", Vector3.ZERO) as Vector3
+			var cent: Vector3 = _cad_parts[first_idx].get("centroid", Vector3.ZERO) as Vector3
 			if config.cameras.is_empty():
-				config.cameras.append({"name": pname, "position": [cent.x, cent.y, cent.z], "tilt_deg": -5.0, "fov": 96.0})
+				config.cameras.append({"name": first_name, "position": [cent.x, cent.y, cent.z], "tilt_deg": -5.0, "fov": 96.0})
 			else:
 				config.cameras[0]["position"] = [cent.x, cent.y, cent.z]
-				config.cameras[0]["name"] = pname
+				config.cameras[0]["name"] = first_name
 			selected_kind = "camera"
 			selected_idx = 0
 			_rebuild_preview()
@@ -1519,33 +2034,143 @@ func _on_sample_cad_selected(idx: int) -> void:
 	if meta is Array:
 		var arr: Array = meta
 		config.cad_file_path = str(arr[1])
+		config.custom_design_path = ""
 		config.variant_id = "cad"
 		config.chassis_type = "cad"
+		config.manual_hydrostatic_override = false
 		config.foam_blocks.clear()
 		config.ballast_weights.clear()
+		config.cad_enclosures.clear()
+		config.cad_optimization["replace_thrusters_with_glb"] = true
+		config.cad_optimization["replace_enclosure_with_glb"] = true
+		config.cad_optimization["enable_pbr_materials"] = true
+		config.cad_optimization["paint_hull_override"] = false
+		config.cad_optimization["hull_pbr_finish"] = "auto"
+		config.cad_optimization["part_pbr_overrides"] = {}
 		config.z_up_to_y_up = bool(arr[2])
+		config.cad_bow_axis = "-Z"
+		config.cad_up_axis = "+Y"
 		config.unit_scale = float(arr[3])
 		config.design_name = str(arr[0]).split(" (")[0]
 		_parts_status_lbl.text = ""
+		if _bom_warn_lbl != null:
+			_bom_warn_lbl.visible = false
 		_rebuild_preview()
 		_post_cad_import_workflow(true)
 
 
 func _on_cad_file_picked(path: String) -> void:
 	config.cad_file_path = path
+	config.custom_design_path = ""
 	config.variant_id = "cad"
 	config.chassis_type = "cad"
+	config.manual_hydrostatic_override = false
 	config.foam_blocks.clear()
 	config.ballast_weights.clear()
+	config.cad_enclosures.clear()
+	config.cad_optimization["replace_thrusters_with_glb"] = true
+	config.cad_optimization["replace_enclosure_with_glb"] = true
+	config.cad_optimization["enable_pbr_materials"] = true
+	config.cad_optimization["paint_hull_override"] = false
+	config.cad_optimization["hull_pbr_finish"] = "auto"
+	config.cad_optimization["part_pbr_overrides"] = {}
+	config.cameras.clear()
+	config.lights.clear()
 	config.design_name = path.get_file().get_basename()
 	config.unit_scale = -1.0
+	config.z_up_to_y_up = false
+	config.cad_bow_axis = "-Z"
+	config.cad_up_axis = "+Y"
 	_parts_status_lbl.text = ""
+	if _orient_hint_lbl != null:
+		_orient_hint_lbl.visible = true
+		_orient_hint_lbl.text = "1) Turuncu BURUN (-Z) ve yeşil ÜST (+Y) oklarını kontrol edin. Yan yatıksa ±90° döndürüp 'Yönü Onayla & Motorları Tara' tıklayın."
+	if _bom_warn_lbl != null:
+		_bom_warn_lbl.visible = false
 	_rebuild_preview()
 	_post_cad_import_workflow(true)
+	_ensure_default_cad_cam_and_lights()
+
+
+func _ensure_default_cad_cam_and_lights() -> void:
+	var hs: Vector3 = _cad_hull_aabb.size if _cad_hull_aabb.size.length() > 0.05 else Vector3(0.36, 0.18, 0.42)
+	var half_x: float = maxf(0.08, hs.x * 0.5)
+	var half_y: float = maxf(0.05, hs.y * 0.5)
+	var half_z: float = maxf(0.10, hs.z * 0.5)
+	if config.cameras.is_empty():
+		config.cameras.append({
+			"name": "Ön FPV Kamera (Varsayılan)",
+			"position": [0.0, half_y * 0.25, -half_z * 0.96],
+			"tilt_deg": -5.0,
+			"fov": 96.0,
+		})
+	if config.lights.is_empty():
+		for sx in [-1.0, 1.0]:
+			config.lights.append({
+				"name": "Ön LED %s" % ("Sağ" if sx > 0.0 else "Sol"),
+				"position": [sx * half_x * 0.42, half_y * 0.20, -half_z * 0.92],
+				"rotation_deg": [-6.0, 0.0, 0.0],
+				"lumens": 1800.0,
+				"range": 24.0,
+				"angle_deg": 48.0,
+				"enabled": true,
+			})
+	_rebuild_preview()
+	_sync_ui_from_config()
+
+
+static func _vec_to_nearest_axis_str(v: Vector3) -> String:
+	var ax: float = absf(v.x)
+	var ay: float = absf(v.y)
+	var az: float = absf(v.z)
+	if ax >= ay and ax >= az:
+		return "+X" if v.x >= 0.0 else "-X"
+	if ay >= ax and ay >= az:
+		return "+Y" if v.y >= 0.0 else "-Y"
+	return "+Z" if v.z >= 0.0 else "-Z"
+
+
+func _apply_cad_quarter_turn(axis: Vector3, angle_rad: float) -> void:
+	if config == null or config.cad_file_path.is_empty():
+		return
+	var old_basis: Basis = CADImporter.build_orientation_basis(config.cad_bow_axis, config.cad_up_axis, config.z_up_to_y_up)
+	var step_rot := Basis(axis.normalized(), angle_rad)
+	var new_basis: Basis = (step_rot * old_basis).orthonormalized()
+	var inv_b: Basis = new_basis.inverse()
+	config.cad_bow_axis = _vec_to_nearest_axis_str(inv_b * Vector3.FORWARD)
+	config.cad_up_axis = _vec_to_nearest_axis_str(inv_b * Vector3.UP)
+	config.z_up_to_y_up = false
+	var delta_rot: Basis = new_basis * old_basis.inverse()
+	if not delta_rot.is_equal_approx(Basis.IDENTITY):
+		_rotate_config_components(delta_rot)
+	_last_cad_orient_basis = new_basis
+	_last_cad_path_loaded = ""
+	if _orient_hint_lbl != null:
+		_orient_hint_lbl.visible = true
+		_orient_hint_lbl.text = "Yön güncellendi (Burun: %s, Üst: %s). Düzgünse '✓ Yönü Onayla & Motorları Tara' tıklayın." % [config.cad_bow_axis, config.cad_up_axis]
+	_rebuild_preview()
+	if not _cad_parts.is_empty():
+		apply_parts_mass_balance()
+	elif not config.manual_hydrostatic_override and config.use_modular_hydrostatics:
+		config.sync_assembly_hydrostatics()
+	_sync_ui_from_config()
+
+
+func _confirm_orientation_and_rescan() -> void:
+	if _cad_parts.is_empty():
+		return
+	config.cameras.clear()
+	config.lights.clear()
+	apply_parts_mass_balance()
+	auto_assign_components_from_parts()
+	_ensure_default_cad_cam_and_lights()
+	if _orient_hint_lbl != null:
+		_orient_hint_lbl.visible = false
 
 
 func _on_cad_transform_changed(_idx: int) -> void:
 	if _suppress_ui_events: return
+	var old_basis: Basis = CADImporter.build_orientation_basis(config.cad_bow_axis, config.cad_up_axis, config.z_up_to_y_up)
 	match _scale_opt.get_selected_id():
 		0: config.unit_scale = -1.0
 		1: config.unit_scale = 0.001
@@ -1557,14 +2182,112 @@ func _on_cad_transform_changed(_idx: int) -> void:
 		config.cad_up_axis = _up_axis_opt.get_item_text(_up_axis_opt.selected)
 	config.z_up_to_y_up = _zup_chk.button_pressed
 	config.auto_center = _center_chk.button_pressed
+	var new_basis: Basis = CADImporter.build_orientation_basis(config.cad_bow_axis, config.cad_up_axis, config.z_up_to_y_up)
+	var delta_rot: Basis = new_basis * old_basis.inverse()
+	if not delta_rot.is_equal_approx(Basis.IDENTITY):
+		_rotate_config_components(delta_rot)
+	_last_cad_orient_basis = new_basis
+	_last_cad_path_loaded = ""
 	_rebuild_preview()
+	if not _cad_parts.is_empty():
+		apply_parts_mass_balance()
+	elif not config.manual_hydrostatic_override and config.use_modular_hydrostatics:
+		config.sync_assembly_hydrostatics()
 	_sync_ui_from_config()
+
+
+func _rotate_config_components(delta_rot: Basis) -> void:
+	if config == null:
+		return
+	for t in config.thrusters:
+		var p: Array = t.get("position", [0.0, 0.0, 0.0])
+		if p.size() >= 3:
+			var np: Vector3 = delta_rot * Vector3(float(p[0]), float(p[1]), float(p[2]))
+			t["position"] = [np.x, np.y, np.z]
+		var r: Array = t.get("rotation_deg", [0.0, 0.0, 0.0])
+		var rx: float = float(r[0]) if r.size() > 0 else 0.0
+		var ry: float = float(r[1]) if r.size() > 1 else 0.0
+		var rz: float = float(r[2]) if r.size() > 2 else 0.0
+		var tb := Basis.from_euler(Vector3(deg_to_rad(rx), deg_to_rad(ry), deg_to_rad(rz)), EULER_ORDER_YXZ)
+		var old_md := Vector3.ZERO
+		var md_raw: Variant = t.get("cad_mount_dir", null)
+		if md_raw is Array and (md_raw as Array).size() >= 3:
+			old_md = Vector3(float(md_raw[0]), float(md_raw[1]), float(md_raw[2]))
+		elif absf(rz) > 1.0:
+			old_md = tb * Vector3.UP
+		var new_dir: Vector3 = (delta_rot * (tb * Vector3.FORWARD)).normalized()
+		var new_eu: Vector3 = CADOptimizer.thrust_dir_to_euler_deg(new_dir)
+		var new_rz: float = 0.0
+		if old_md.length_squared() > 1e-6:
+			var new_md: Vector3 = (delta_rot * old_md).normalized()
+			new_rz = CADOptimizer.compute_roll_deg_for_mount_dir(new_eu.x, new_eu.y, new_md)
+			t["cad_mount_dir"] = [new_md.x, new_md.y, new_md.z]
+		t["rotation_deg"] = [new_eu.x, new_eu.y, new_rz]
+	for cl in config.thruster_clusters:
+		var clp: Array = cl.get("position", [0.0, 0.0, 0.0])
+		if clp.size() >= 3:
+			var nclp: Vector3 = delta_rot * Vector3(float(clp[0]), float(clp[1]), float(clp[2]))
+			cl["position"] = [nclp.x, nclp.y, nclp.z]
+		var cld: Array = cl.get("thrust_dir", [0.0, 0.0, -1.0])
+		var ncld: Vector3 = (delta_rot * Vector3(float(cld[0]), float(cld[1]), float(cld[2]))).normalized() if cld.size() >= 3 else Vector3.FORWARD
+		cl["thrust_dir"] = [ncld.x, ncld.y, ncld.z]
+		cl["blow_dir"] = [-ncld.x, -ncld.y, -ncld.z]
+		var cl_eu: Vector3 = CADOptimizer.thrust_dir_to_euler_deg(ncld)
+		var cl_rz: float = 0.0
+		var clm: Array = cl.get("mount_dir", [])
+		if clm.size() >= 3:
+			var old_clm := Vector3(float(clm[0]), float(clm[1]), float(clm[2]))
+			if old_clm.length_squared() > 1e-6:
+				var nclm: Vector3 = (delta_rot * old_clm).normalized()
+				cl["mount_dir"] = [nclm.x, nclm.y, nclm.z]
+				cl_rz = CADOptimizer.compute_roll_deg_for_mount_dir(cl_eu.x, cl_eu.y, nclm)
+		cl["rotation_deg"] = [cl_eu.x, cl_eu.y, cl_rz]
+	for c in config.cameras:
+		var cp: Array = c.get("position", [0.0, 0.0, 0.0])
+		if cp.size() >= 3:
+			var ncp: Vector3 = delta_rot * Vector3(float(cp[0]), float(cp[1]), float(cp[2]))
+			c["position"] = [ncp.x, ncp.y, ncp.z]
+		var tilt_r: float = deg_to_rad(float(c.get("tilt_deg", -5.0)))
+		var c_dir: Vector3 = (delta_rot * (Basis(Vector3.RIGHT, tilt_r) * Vector3.FORWARD)).normalized()
+		c["tilt_deg"] = rad_to_deg(asin(clampf(c_dir.y, -0.99, 0.99)))
+	for l in config.lights:
+		var lp: Array = l.get("position", [0.0, 0.0, 0.0])
+		if lp.size() >= 3:
+			var nlp: Vector3 = delta_rot * Vector3(float(lp[0]), float(lp[1]), float(lp[2]))
+			l["position"] = [nlp.x, nlp.y, nlp.z]
+		var lr: Array = l.get("rotation_deg", [0.0, 0.0, 0.0])
+		var l_pitch_r: float = deg_to_rad(float(lr[0]) if lr.size() > 0 else 0.0)
+		var l_yaw_r: float = deg_to_rad(float(lr[1]) if lr.size() > 1 else 0.0)
+		var lb := Basis.from_euler(Vector3(l_pitch_r, l_yaw_r, 0.0), EULER_ORDER_YXZ)
+		var l_dir: Vector3 = (delta_rot * (lb * Vector3.FORWARD)).normalized()
+		var new_l_eu: Vector3 = CADOptimizer.thrust_dir_to_euler_deg(l_dir)
+		l["rotation_deg"] = [new_l_eu.x, new_l_eu.y, 0.0]
+	for fb in config.foam_blocks:
+		var fp: Array = fb.get("position", [0.0, 0.10, 0.0])
+		if fp.size() >= 3:
+			var nfp: Vector3 = delta_rot * Vector3(float(fp[0]), float(fp[1]), float(fp[2]))
+			fb["position"] = [nfp.x, nfp.y, nfp.z]
+	for bw in config.ballast_weights:
+		var bp: Array = bw.get("position", [0.0, -0.09, 0.0])
+		if bp.size() >= 3:
+			var nbp: Vector3 = delta_rot * Vector3(float(bp[0]), float(bp[1]), float(bp[2]))
+			bw["position"] = [nbp.x, nbp.y, nbp.z]
+	for enc in config.cad_enclosures:
+		var ec: Array = enc.get("center", [0.0, 0.0, 0.0])
+		if ec.size() >= 3:
+			var nec: Vector3 = delta_rot * Vector3(float(ec[0]), float(ec[1]), float(ec[2]))
+			enc["center"] = [nec.x, nec.y, nec.z]
+		var ea: Array = enc.get("axis", [0.0, 0.0, -1.0])
+		if ea.size() >= 3:
+			var nea: Vector3 = (delta_rot * Vector3(float(ea[0]), float(ea[1]), float(ea[2]))).normalized()
+			enc["axis"] = [nea.x, nea.y, nea.z]
 
 
 func _on_balance_edited(_v: float) -> void:
 	if _suppress_ui_events: return
 	config.cog_offset = Vector3(_cog_x.value, _cog_y.value, _cog_z.value)
 	config.cob_offset = Vector3(_cob_x.value, _cob_y.value, _cob_z.value)
+	config.manual_hydrostatic_override = true
 	_rebuild_markers_only()
 	_refresh_engineering_report()
 
@@ -1577,21 +2300,24 @@ func _on_viewport_gui_input(ev: InputEvent) -> void:
 		elif mb.button_index == MOUSE_BUTTON_MIDDLE:
 			_panning = mb.pressed
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
-			var hull_r_u: float = maxf(0.28, _cad_hull_aabb.size.length() * 0.5) if _cad_hull_aabb.size.length() > 0.05 else 0.36
-			_cam_dist = clampf(_cam_dist * 0.9, hull_r_u + 0.24, 6.0)
+			_cam_dist *= 0.9
 			_update_orbit_camera()
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
-			var hull_r_d: float = maxf(0.28, _cad_hull_aabb.size.length() * 0.5) if _cad_hull_aabb.size.length() > 0.05 else 0.36
-			_cam_dist = clampf(_cam_dist * 1.12, hull_r_d + 0.24, 6.0)
+			_cam_dist *= 1.12
 			_update_orbit_camera()
 		elif mb.button_index == MOUSE_BUTTON_LEFT:
 			if mb.pressed:
 				if not _try_start_gizmo_drag(mb.position):
 					_handle_left_click_placement(mb.position)
 			elif _gizmo_dragging:
+				var keep_k: String = selected_kind
+				var keep_i: int = selected_idx
 				_gizmo_dragging = false
 				_rebuild_preview()
+				selected_kind = keep_k
+				selected_idx = keep_i
 				_sync_ui_from_config()
+				_sync_gizmo_transform()
 		_last_mouse = mb.position
 	elif ev is InputEventMouseMotion:
 		var mm := ev as InputEventMouseMotion
@@ -1781,7 +2507,10 @@ func _update_gizmo_drag(viewport_local_pos: Vector2) -> void:
 	var dir: Vector3 = camera_3d.project_ray_normal(global_mouse)
 	var cur_t: float = _closest_axis_t(origin, dir, _gizmo_start_pos, _gizmo_axis)
 	var delta_t: float = cur_t - _gizmo_start_t
-	var new_pos: Vector3 = (_gizmo_start_pos + _gizmo_axis * delta_t).clamp(Vector3(-1.5, -1.5, -1.5), Vector3(1.5, 1.5, 1.5))
+	var new_pos: Vector3 = (_gizmo_start_pos + _gizmo_axis * delta_t).clamp(
+		Vector3(-_pos_spin_bound, -_pos_spin_bound, -_pos_spin_bound),
+		Vector3(_pos_spin_bound, _pos_spin_bound, _pos_spin_bound)
+	)
 	new_pos = Vector3(snappedf(new_pos.x, 0.002), snappedf(new_pos.y, 0.002), snappedf(new_pos.z, 0.002))
 
 	_set_selected_component_pos(new_pos)
@@ -1871,7 +2600,7 @@ func _handle_left_click_placement(viewport_local_pos: Vector2) -> void:
 		config.ballast_weights.append(HydrostaticAssemblySolver.make_ballast_weight(
 			"bw_%d" % (config.ballast_weights.size() + 1), "%dg %s" % [mg_b, mat_b], place_pos, m_kg_b, mat_b
 		))
-		var use_sym: bool = (_balance_tab != null and _balance_tab.is_ballast_symmetry_enabled()) or mirror_symmetry
+		var use_sym: bool = _balance_tab.is_ballast_symmetry_enabled() if (_active_tab_idx == WorkshopTab.BALANCE and _balance_tab != null) else mirror_symmetry
 		if use_sym and absf(place_pos.x) > 0.03:
 			config.ballast_weights.append(HydrostaticAssemblySolver.make_ballast_weight(
 				"bw_%d" % (config.ballast_weights.size() + 1), "%dg İkiz (%s)" % [mg_b, mat_b],
@@ -1926,9 +2655,18 @@ func _rebuild_preview() -> void:
 						active_clusters.append(cl as Dictionary)
 			_cad_clusters = active_clusters
 
+			var det_encl: Array[Dictionary] = []
+			for enc_raw in res.get("detected_enclosures", []):
+				if enc_raw is Dictionary:
+					det_encl.append((enc_raw as Dictionary).duplicate(true))
+			if not det_encl.is_empty():
+				config.cad_enclosures = det_encl
+			var active_enclosures: Array[Dictionary] = config.cad_enclosures
+
 			var transparent_tube: bool = bool(config.cad_optimization.get("transparent_acrylic_tube", false))
+			var pbr_opts: Dictionary = CADOptimizer.build_pbr_options(config, _cad_parts.size(), active_clusters, active_enclosures)
 			var batched: Dictionary = CADOptimizer.build_batched_hull_and_propellers(
-				_cad_parts, active_clusters, transparent_tube, config.hull_color
+				_cad_parts, active_clusters, transparent_tube, config.hull_color, pbr_opts
 			)
 			var batched_mesh: ArrayMesh = batched["hull_mesh"] as ArrayMesh
 			cad_prop_meshes = batched["propeller_meshes"] as Dictionary
@@ -1937,9 +2675,31 @@ func _rebuild_preview() -> void:
 			var mi := MeshInstance3D.new()
 			mi.mesh = display_mesh
 			_preview_root.add_child(mi)
+
+			if bool(pbr_opts.get("replace_enclosure_with_glb", false)) and not active_enclosures.is_empty():
+				CADOptimizer.spawn_glb_enclosures(_preview_root, active_enclosures, true)
+			if _cad_encl_info_lbl != null:
+				if not active_enclosures.is_empty():
+					var e0: Dictionary = active_enclosures[0]
+					var mat_tr: String = "Alüminyum" if str(e0.get("material", "acrylic")) == "aluminum" else "Şeffaf Akrilik"
+					var glb_st: String = "Blender GLB Aktif ✔" if bool(pbr_opts.get("replace_enclosure_with_glb", false)) else "Orijinal CAD Hazne"
+					_cad_encl_info_lbl.visible = true
+					_cad_encl_info_lbl.text = "🧪 Algılanan Hazne (%d): %s (Ø%.0fmm × %.0fcm, %s) — %s" % [
+						active_enclosures.size(), str(e0.get("label", "Tüp")),
+						float(e0.get("diameter_m", 0.11)) * 1000.0, float(e0.get("length_m", 0.30)) * 100.0,
+						mat_tr, glb_st
+					]
+				else:
+					_cad_encl_info_lbl.visible = false
+
 			var cad_ov: Dictionary = BlueROV2Model.build_cad_modular_overlays(_preview_root, config)
 			hull_aabb = res["aabb"] as AABB
 			_cad_hull_aabb = hull_aabb
+			var deck_b_prev: Vector2 = CADOptimizer.estimate_chassis_deck_bounds_y(_cad_parts, hull_aabb)
+			config.set_meta("cad_deck_bottom_y", deck_b_prev.x)
+			config.set_meta("cad_deck_top_y", deck_b_prev.y)
+			_last_cad_orient_basis = CADImporter.build_orientation_basis(config.cad_bow_axis, config.cad_up_axis, config.z_up_to_y_up)
+			_update_position_spin_bounds(hull_aabb)
 			config.detected_unit_scale = float(res.get("detected_unit_scale", 1.0))
 			config.hull_size_hint = hull_aabb.size
 			_last_cad_volume_l = float(res.get("wetted_volume_liters", res.get("volume_liters", 11.45)))
@@ -1987,6 +2747,8 @@ func _rebuild_preview() -> void:
 		var def_node: Node3D = def_res["node"] as Node3D
 		_preview_root.add_child(def_node)
 		hull_aabb = def_res["aabb"] as AABB
+		_cad_hull_aabb = hull_aabb
+		_update_position_spin_bounds(hull_aabb)
 		var col_aabb: AABB = def_res.get("collision_aabb", hull_aabb) as AABB
 		is_builtin_glb = bool(def_res.get("is_builtin_glb", false))
 		var emb_v: Variant = def_res.get("embedded_thrusters", [])
@@ -2009,6 +2771,7 @@ func _rebuild_preview() -> void:
 
 	# Thruster Previews + Dual Verification Arrows (Blue Blow Flow / Green Thrust) + M1..MN Badges
 	_selected_visual_node = null
+	var swap_glb_thr: bool = loaded_cad and bool(config.cad_optimization.get("replace_thrusters_with_glb", false))
 	for i in range(config.thrusters.size()):
 		var t: Dictionary = config.thrusters[i]
 		var is_sel: bool = (selected_kind == "thruster" and selected_idx == i)
@@ -2038,6 +2801,21 @@ func _rebuild_preview() -> void:
 
 		if used_builtin:
 			pass
+		elif swap_glb_thr:
+			var mdl_g: String = str(t.get("model", t.get("brand", "T200")))
+			var diam_g: float = CADOptimizer.estimate_thruster_target_diameter(t, _cad_clusters) if is_cad_backed else -1.0
+			var gres: Dictionary = ROVAssetLoader.build_standalone_thruster(mdl_g, diam_g)
+			if bool(gres.get("ok", false)) and gres.get("pod") is Node3D:
+				pod = gres["pod"] as Node3D
+				var tp_g: Array = t.get("position", [0.0, 0.0, 0.0])
+				var tr_g: Array = t.get("rotation_deg", [0.0, 0.0, 0.0])
+				pod.position = Vector3(float(tp_g[0]), float(tp_g[1]), float(tp_g[2]))
+				pod.rotation_degrees = Vector3(float(tr_g[0]), float(tr_g[1]), float(tr_g[2]))
+				prop_n = gres.get("propeller") as Node3D
+			else:
+				var fb_res: Dictionary = BlueROV2Model.build_t200_pod(t, false)
+				pod = fb_res["pod"] as Node3D
+				prop_n = fb_res.get("propeller") as Node3D
 		elif is_cad_backed:
 			pod = Node3D.new()
 			var tp: Array = t.get("position", [0.0, 0.0, 0.0])
@@ -2091,7 +2869,9 @@ func _rebuild_preview() -> void:
 		cm.top_radius = 0.018; cm.bottom_radius = 0.024; cm.height = 0.04
 		lm.mesh = cm
 		lm.position = Vector3(float(lp[0]), float(lp[1]), float(lp[2]))
-		lm.rotation_degrees = Vector3(float(lr[0]) + 90.0, float(lr[1]), float(lr[2]))
+		var pitch_r: float = deg_to_rad(float(lr[0]) if lr.size() > 0 else 0.0)
+		var yaw_r: float = deg_to_rad(float(lr[1]) if lr.size() > 1 else 0.0)
+		lm.basis = Basis.from_euler(Vector3(pitch_r, yaw_r, 0.0), EULER_ORDER_YXZ) * Basis(Vector3.RIGHT, PI * 0.5)
 		var is_l_sel: bool = (selected_kind == "light" and selected_idx == i)
 		lm.material_override = PBRMaterials.get_emissive_led(CockpitTheme.RED_BRIGHT if is_l_sel else Color(0.95, 1.0, 0.85), 1.8)
 		if is_builtin_glb:
@@ -2101,8 +2881,70 @@ func _rebuild_preview() -> void:
 		_preview_root.add_child(lm)
 
 	_rebuild_markers_only()
+	_rebuild_cad_orientation_axes(hull_aabb, loaded_cad)
 	_sync_gizmo_transform()
 	config_changed.emit(config)
+
+
+func _rebuild_cad_orientation_axes(hull_aabb: AABB, show_axes: bool) -> void:
+	if _orient_axes_root == null:
+		return
+	for ch in _orient_axes_root.get_children():
+		ch.queue_free()
+	_orient_axes_root.visible = show_axes and (_active_tab_idx == WorkshopTab.MECHANICS)
+	if not show_axes:
+		return
+	var reach: float = clampf(maxf(hull_aabb.size.x, maxf(hull_aabb.size.y, hull_aabb.size.z)) * 0.72, 0.28, 1.4)
+	var specs := [
+		[Vector3.FORWARD, Color(1.0, 0.56, 0.12), Vector3(-90.0, 0.0, 0.0), "BURUN (-Z)"],
+		[Vector3.UP, Color(0.20, 0.92, 0.48), Vector3(0.0, 0.0, 0.0), "ÜST (+Y)"],
+		[Vector3.RIGHT, Color(0.24, 0.80, 1.0), Vector3(0.0, 0.0, -90.0), "SAĞ (+X)"],
+	]
+	for sp in specs:
+		var dir_v: Vector3 = sp[0]
+		var col: Color = sp[1]
+		var rot_d: Vector3 = sp[2]
+		var lbl_txt: String = str(sp[3])
+
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.no_depth_test = true
+		mat.render_priority = 11
+		mat.albedo_color = col
+
+		var shaft := MeshInstance3D.new()
+		var cyl := CylinderMesh.new()
+		cyl.top_radius = 0.0036
+		cyl.bottom_radius = 0.0036
+		cyl.height = reach
+		shaft.mesh = cyl
+		shaft.material_override = mat
+		shaft.position = dir_v * (reach * 0.5)
+		shaft.rotation_degrees = rot_d
+		_orient_axes_root.add_child(shaft)
+
+		var tip := MeshInstance3D.new()
+		var cone := CylinderMesh.new()
+		cone.top_radius = 0.0008
+		cone.bottom_radius = 0.0125
+		cone.height = 0.034
+		tip.mesh = cone
+		tip.material_override = mat
+		tip.position = dir_v * (reach + 0.016)
+		tip.rotation_degrees = rot_d
+		_orient_axes_root.add_child(tip)
+
+		var l3 := Label3D.new()
+		l3.text = lbl_txt
+		l3.font_size = 24
+		l3.pixel_size = 0.00072
+		l3.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		l3.no_depth_test = true
+		l3.modulate = col
+		l3.outline_size = 5
+		l3.outline_modulate = Color(0.02, 0.04, 0.07, 0.92)
+		l3.position = dir_v * (reach + 0.068)
+		_orient_axes_root.add_child(l3)
 
 
 func _rebuild_markers_only() -> void:
@@ -2144,18 +2986,55 @@ func _rebuild_markers_only() -> void:
 	_preview_root.add_child(grp)
 
 
+func _update_position_spin_bounds(hull_aabb: AABB) -> void:
+	var half_ext: float = maxf(hull_aabb.size.x, maxf(hull_aabb.size.y, hull_aabb.size.z)) * 0.5
+	var next_bound: float = maxf(1.5, half_ext * 1.3)
+	_pos_spin_bound = next_bound
+	var prev_sup: bool = _suppress_ui_events
+	_suppress_ui_events = true
+	for sp in [_cog_x, _cog_y, _cog_z, _cob_x, _cob_y, _cob_z, _pos_x, _pos_y, _pos_z]:
+		if sp != null:
+			if not is_equal_approx(sp.min_value, -next_bound):
+				sp.min_value = -next_bound
+			if not is_equal_approx(sp.max_value, next_bound):
+				sp.max_value = next_bound
+	_suppress_ui_events = prev_sup
+
+
 func _sync_ui_from_config() -> void:
 	_suppress_ui_events = true
+	_update_position_spin_bounds(_cad_hull_aabb)
 	_design_name_edit.text = config.design_name
 	var arch_map := {"open_frame": 0, "heavy_work": 1, "torpedo": 2, "catamaran": 3, "micro_sphere": 4}
-	_chassis_opt.select(int(arch_map.get(config.chassis_type, 0)))
+	_chassis_opt.select(5 + ROVConfig.EXPEDITION.keys().find(config.variant_id) if ROVConfig.EXPEDITION.has(config.variant_id) else int(arch_map.get(config.chassis_type, 0)))
 	_dim_x.value = config.hull_size_hint.x
 	_dim_y.value = config.hull_size_hint.y
 	_dim_z.value = config.hull_size_hint.z
 	_zup_chk.button_pressed = config.z_up_to_y_up
 	_center_chk.button_pressed = config.auto_center
-	_grip_chk.button_pressed = config.has_gripper
+	_grip_chk.button_pressed = (config.get_front_tool_id() != "none")
 	_hull_color_btn.color = config.hull_color
+	var has_cad_now: bool = not config.cad_file_path.is_empty()
+	if _btn_reset_hull_col != null:
+		_btn_reset_hull_col.visible = has_cad_now
+	if _hull_pbr_row != null:
+		_hull_pbr_row.visible = has_cad_now
+	if _hull_pbr_opt != null and has_cad_now:
+		var hf_id: String = str(config.cad_optimization.get("hull_pbr_finish", "auto"))
+		if hf_id == "auto" and bool(config.cad_optimization.get("paint_hull_override", false)):
+			hf_id = "hull_paint"
+		for hi in range(_hull_pbr_opt.item_count):
+			if str(_hull_pbr_opt.get_item_metadata(hi)) == hf_id:
+				_hull_pbr_opt.select(hi)
+				break
+	if _cad_glb_swap_box != null:
+		_cad_glb_swap_box.visible = has_cad_now
+	if _chk_swap_thrusters != null:
+		_chk_swap_thrusters.set_pressed_no_signal(bool(config.cad_optimization.get("replace_thrusters_with_glb", true)))
+	if _chk_swap_enclosure != null:
+		_chk_swap_enclosure.set_pressed_no_signal(bool(config.cad_optimization.get("replace_enclosure_with_glb", true)))
+	if _chk_cad_pbr != null:
+		_chk_cad_pbr.set_pressed_no_signal(bool(config.cad_optimization.get("enable_pbr_materials", true)))
 	if _bow_axis_opt != null:
 		var bow_axes := ["-Z", "+Z", "+X", "-X", "+Y", "-Y"]
 		var bi: int = bow_axes.find(config.cad_bow_axis)
@@ -2198,7 +3077,11 @@ func _sync_ui_from_config() -> void:
 		if str(meta[0]) == selected_kind and int(meta[1]) == selected_idx:
 			found_idx = i
 			break
-	if found_idx < 0 and _comp_list.item_count > 0:
+	var is_balance_sel_valid: bool = (
+		(selected_kind == "foam" and selected_idx >= 0 and selected_idx < config.foam_blocks.size())
+		or (selected_kind == "ballast" and selected_idx >= 0 and selected_idx < config.ballast_weights.size())
+	)
+	if found_idx < 0 and not is_balance_sel_valid and _comp_list.item_count > 0:
 		found_idx = 0
 		var m0: Array = _comp_list.get_item_metadata(0)
 		selected_kind = str(m0[0]); selected_idx = int(m0[1])
@@ -2221,8 +3104,8 @@ func _populate_inspector_fields() -> void:
 		_pos_x.value = float(p[0]); _pos_y.value = float(p[1]); _pos_z.value = float(p[2])
 		_rot_x.value = float(r[0]); _rot_y.value = float(r[1]); _rot_z.value = float(r[2])
 		var mdl: String = str(t.get("model", "T200"))
-		var m_map := {"T200": 0, "T500": 1, "M100": 2, "MITRAS": 3, "UTRAS": 4}
-		_motor_preset_opt.select(int(m_map.get(mdl, 0)))
+		var m_map := ROVConfig.THRUSTER_LIBRARY.keys()
+		_motor_preset_opt.select(maxi(m_map.find(mdl), 0))
 		_spin_opt.select(0 if int(t.get("spin_dir", 1)) >= 0 else 1)
 		_fwd_kgf.value = float(t.get("max_thrust_fwd_kgf", 5.25))
 		_rev_kgf.value = float(t.get("max_thrust_rev_kgf", 4.10))
@@ -2240,6 +3123,14 @@ func _populate_inspector_fields() -> void:
 		var r: Array = l.get("rotation_deg", [0, 0, 0])
 		_pos_x.value = float(p[0]); _pos_y.value = float(p[1]); _pos_z.value = float(p[2])
 		_rot_x.value = float(r[0]); _rot_y.value = float(r[1]); _rot_z.value = float(r[2])
+	elif selected_kind == "foam" and selected_idx < config.foam_blocks.size():
+		var fp: Array = config.foam_blocks[selected_idx].get("position", [0, 0.1, 0])
+		_pos_x.value = float(fp[0]); _pos_y.value = float(fp[1]); _pos_z.value = float(fp[2])
+		_rot_x.value = 0.0; _rot_y.value = 0.0; _rot_z.value = 0.0
+	elif selected_kind == "ballast" and selected_idx < config.ballast_weights.size():
+		var bp: Array = config.ballast_weights[selected_idx].get("position", [0, -0.09, 0])
+		_pos_x.value = float(bp[0]); _pos_y.value = float(bp[1]); _pos_z.value = float(bp[2])
+		_rot_x.value = 0.0; _rot_y.value = 0.0; _rot_z.value = 0.0
 
 
 func _on_component_selected(list_idx: int) -> void:
@@ -2258,12 +3149,23 @@ func _on_selected_transform_edited(_v: float) -> void:
 	if selected_kind == "thruster" and selected_idx < config.thrusters.size():
 		config.thrusters[selected_idx]["position"] = p
 		config.thrusters[selected_idx]["rotation_deg"] = r
+		var nb := Basis.from_euler(Vector3(deg_to_rad(r[0]), deg_to_rad(r[1]), deg_to_rad(r[2])), EULER_ORDER_YXZ)
+		var nup: Vector3 = (nb * Vector3.UP).normalized()
+		config.thrusters[selected_idx]["cad_mount_dir"] = [nup.x, nup.y, nup.z]
 	elif selected_kind == "camera" and selected_idx < config.cameras.size():
 		config.cameras[selected_idx]["position"] = p
 		config.cameras[selected_idx]["tilt_deg"] = _rot_x.value
 	elif selected_kind == "light" and selected_idx < config.lights.size():
 		config.lights[selected_idx]["position"] = p
 		config.lights[selected_idx]["rotation_deg"] = r
+	elif selected_kind == "foam" and selected_idx < config.foam_blocks.size():
+		config.foam_blocks[selected_idx]["position"] = p
+		if config.use_modular_hydrostatics and not config.manual_hydrostatic_override:
+			config.sync_assembly_hydrostatics()
+	elif selected_kind == "ballast" and selected_idx < config.ballast_weights.size():
+		config.ballast_weights[selected_idx]["position"] = p
+		if config.use_modular_hydrostatics and not config.manual_hydrostatic_override:
+			config.sync_assembly_hydrostatics()
 	_rebuild_preview()
 	_refresh_engineering_report()
 
@@ -2308,6 +3210,8 @@ func _refresh_engineering_report() -> void:
 	var bg_cm: float = float(hydro["bg_y_m"]) * 100.0
 
 	var txt: String = "%s  [DoF Rank: %d/6 | T/W: %.2f]\n" % [badge, int(auth["dof_rank"]), float(auth["thrust_to_weight"])]
+	if config.manual_hydrostatic_override:
+		txt += "[color=#f5c156]• [Manuel Değer Aktif — BOM/Parçalardan Hesapla ile sıfırlanır][/color]\n"
 	txt += "• Net Yüzdürme: [b]%s[/b]  |  BG: [b]%.1f cm[/b] (K=%.1f N·m/rad)\n" % [net_str, bg_cm, float(hydro["righting_stiffness"])]
 	txt += "• Statik Trim: Pitch %.1f°, Roll %.1f° | 30m Sıkışma: -%.2f kgf\n" % [
 		float(hydro["static_pitch_deg"]), float(hydro["static_roll_deg"]), float(hydro["depth_loss_30m_kgf"])
@@ -2419,18 +3323,18 @@ func _attach_thruster_verification_visuals(pod: Node3D, motor_num: int, is_sel: 
 	b_tip.material_override = b_mat
 	pod.add_child(b_tip)
 
-	# 4) Large Crisp 3D Motor Number Badge (M1..M12) floating above nozzle
+	# 4) Sleek Crisp 3D Motor Number Badge (M1..M12) floating cleanly above nozzle
 	var lbl := Label3D.new()
 	lbl.text = "M%d" % motor_num
-	lbl.font_size = 56 if is_sel else 42
-	lbl.pixel_size = 0.0012
+	lbl.font_size = 34 if is_sel else 26
+	lbl.pixel_size = 0.0011
 	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	lbl.no_depth_test = true
 	lbl.render_priority = 16
-	lbl.outline_size = 10
-	lbl.outline_modulate = Color(0.08, 0.09, 0.10)
-	lbl.modulate = CockpitTheme.RED_BRIGHT if is_sel else Color(1.0, 1.0, 1.0)
-	lbl.position = Vector3(0.0, 0.072, 0.0)
+	lbl.outline_size = 7
+	lbl.outline_modulate = Color(0.02, 0.05, 0.09)
+	lbl.modulate = CockpitTheme.OCEAN_GOLD_BRIGHT if is_sel else Color(0.84, 0.96, 1.0)
+	lbl.position = Vector3(0.0, 0.068, 0.0)
 	pod.add_child(lbl)
 
 
@@ -2510,18 +3414,28 @@ func toggle_pool_test() -> void:
 func start_pool_test() -> void:
 	if config == null or _preview_root == null:
 		return
-	if config.use_modular_hydrostatics:
+	if config.use_modular_hydrostatics and not config.manual_hydrostatic_override:
 		config.sync_assembly_hydrostatics()
 	_pool_test_active = true
 	_pool_test_timer = 3.0
 	_pool_vel = Vector3.ZERO
 	_pool_ang_vel = Vector3.ZERO
-	_preview_root.position = Vector3(0.0, -0.02, 0.0)
+	var bounds_y: Vector2 = _get_pool_vertical_bounds()
+	_preview_root.position = Vector3(0.0, clampf(0.02, bounds_y.x, bounds_y.y), 0.0)
 	_preview_root.rotation = Vector3.ZERO
 	if _pool_stage != null:
 		_pool_stage.visible = true
 	if _pool_badge_lbl != null:
 		_pool_badge_lbl.visible = true
+		_pool_badge_lbl.text = "💧 3sn SANAL HAVUZ TESTİ (3.0s) — Başlatılıyor..."
+
+
+func _get_pool_vertical_bounds() -> Vector2:
+	var hull_hy: float = maxf(0.06, (_cad_hull_aabb.size.y if _cad_hull_aabb.size.y > 0.05 else config.hull_size_hint.y) * 0.5)
+	var tank_floor_y: float = -0.48
+	var min_y: float = tank_floor_y + hull_hy + 0.02
+	var max_y: float = maxf(min_y + 0.05, 0.30)
+	return Vector2(min_y, max_y)
 
 
 func stop_pool_test() -> void:
@@ -2588,13 +3502,14 @@ func _step_pool_test(dt: float) -> void:
 	)
 	torque_w += b_rot * t_damp_loc
 
+	var bounds_y: Vector2 = _get_pool_vertical_bounds()
 	_pool_vel += (force_w / eff_m) * dt
 	_preview_root.position = Vector3(
 		clampf(pos_rov.x + _pool_vel.x * dt, -0.5, 0.5),
-		clampf(pos_rov.y + _pool_vel.y * dt, -0.45, 0.30),
+		clampf(pos_rov.y + _pool_vel.y * dt, bounds_y.x, bounds_y.y),
 		clampf(pos_rov.z + _pool_vel.z * dt, -0.5, 0.5)
 	)
-	if _preview_root.position.y <= -0.45 or _preview_root.position.y >= 0.30:
+	if _preview_root.position.y <= bounds_y.x or _preview_root.position.y >= bounds_y.y:
 		_pool_vel.y *= 0.25
 
 	var iner: Vector3 = (config.inertia_override if config.inertia_override.length_squared() > 1e-5 else Vector3(0.18, 0.22, 0.18)) + config.added_mass_angular
@@ -2608,6 +3523,7 @@ func _step_pool_test(dt: float) -> void:
 	var eu: Vector3 = _preview_root.basis.get_euler(EULER_ORDER_YXZ)
 	if _pool_badge_lbl != null:
 		var dir_lbl: String = "Yükseliyor ▲" if _pool_vel.y > 0.015 else ("Batıyor ▼" if _pool_vel.y < -0.015 else "Askıda ●")
-		_pool_badge_lbl.text = "💧 3sn SANAL HAVUZ TESTİ (%.1fs)  |  Pitch: %+.1f°  Roll: %+.1f°  |  %s (vy: %+.2f m/s)" % [
-			_pool_test_timer, rad_to_deg(eu.x), rad_to_deg(eu.z), dir_lbl, _pool_vel.y
+		var t_lbl: String = "TAMAMLANDI" if _pool_test_timer <= 0.0001 else ("%.1fs" % _pool_test_timer)
+		_pool_badge_lbl.text = "💧 3sn SANAL HAVUZ TESTİ (%s)  |  Pitch: %+.1f°  Roll: %+.1f°  |  %s (vy: %+.2f m/s)" % [
+			t_lbl, rad_to_deg(eu.x), rad_to_deg(eu.z), dir_lbl, _pool_vel.y
 		]

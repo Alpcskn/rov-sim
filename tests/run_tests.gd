@@ -3,6 +3,8 @@ extends SceneTree
 const InputCtrlRef := preload("res://scripts/core/input_controller.gd")
 const MAVLinkRef := preload("res://scripts/network/mavlink_bridge.gd")
 const SITLRef := preload("res://scripts/network/sitl_json_bridge.gd")
+const USVAssetLoaderRef := preload("res://scripts/models/usv_asset_loader.gd")
+const OOAssetLoaderRef := preload("res://scripts/world/open_ocean_asset_loader.gd")
 
 var _failures: int = 0
 
@@ -26,6 +28,22 @@ func _run_all() -> void:
 	_test_dyno_bench_and_archetypes()
 	await _test_hydrostatics_and_stability()
 	await _test_main_scene_smoke()
+	await _test_v6_external_cad_3mf_pbr_glb_swap_and_persistence()
+	_test_v6_thruster_mount_roll_and_flush_foam()
+	await _test_v7_usv_overhaul_packets_abc()
+	await _test_v9_blender_open_ocean_assets()
+	await _test_v10_merged_catalog_fleet_sites_and_hangar()
+
+	# Drain queued scene deletions before releasing shared rendering resources.
+	# Keep the dummy rendering server alive until the cached meshes are gone.
+	if DisplayServer.get_name() == "headless":
+		await process_frame
+		await process_frame
+		ROVAssetLoader._scene_cache.clear()
+		ROVAssetLoader._mat_cache.clear()
+		PBRMaterials._cache.clear()
+		await process_frame
+		await process_frame
 
 	if _failures == 0:
 		print("=== ALL TESTS PASSED (0 failures) ===")
@@ -94,7 +112,7 @@ func _test_mixer_and_fault_injection() -> void:
 	_assert(net_tau.y < -0.1, "6-DoF Vectored Yaw(+1) yields -Y starboard turn torque (%.3f)" % net_tau.y)
 
 	var auth_before: Dictionary = ThrusterMixer.compute_authority_report(cfg)
-	_assert(int(auth_before["spin_balance"]) == 0, "Default 6x T200 has perfectly balanced CW/CCW propeller spin pairs")
+	_assert(int(auth_before["spin_balance"]) == 0, "Default 6x MITRAS has perfectly balanced CW/CCW propeller spin pairs")
 	cfg.thrusters[0]["failed"] = true
 	mixer.rebuild(cfg)
 	var cmds_fault: PackedFloat32Array = mixer.allocate_6dof(1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
@@ -206,7 +224,7 @@ func _test_main_scene_smoke() -> void:
 	await process_frame
 	await process_frame
 	_assert(main_inst.app_mode == MainApp.AppMode.DIVE, "Starts directly in DIVE mode")
-	_assert(main_inst.rov.config.thrusters.size() == 6, "Default Tactical ROV Standard has 6 T200 thrusters")
+	_assert(main_inst.rov.config.thrusters.size() == 6, "Default Tactical ROV Standard has 6 MITRAS thrusters")
 
 	# Hot-swap all 5 chassis variants
 	for vid in ["bluerov2_heavy", "torpedo_hybrid", "goliath_catamaran", "micro_observer", "bluerov2_heavy"]:
@@ -587,6 +605,9 @@ func _test_section5_regional_damage_and_tms(main_inst: MainApp) -> void:
 
 
 func _test_section6_tools_hazards_and_photo(main_inst: MainApp) -> void:
+	# Prepare workshop equipment for isolated tool exercises, then restore the dive lock.
+	var started := main_inst._dive_session_started
+	main_inst._dive_session_started = false
 	var haz: HazardsManager = main_inst.world_arena.hazards
 	_assert(haz != null and haz.ghost_nets.size() == 3 and haz.heavy_salvage.size() == 2 and haz.biofouled_patches.size() == 3, "Section 6: HazardsManager builds 3 ghost nets, 2 heavy salvage loads & 3 biofouled weld cracks")
 	_assert(haz.is_inside_dark_interior(haz.wreck_data_disk_pos), "Section 6: Shipwreck Interior Corridor encloses dark cargo bay & data disk")
@@ -597,8 +618,8 @@ func _test_section6_tools_hazards_and_photo(main_inst: MainApp) -> void:
 	main_inst.rov.reset_pose(gn0_pos, 0.0)
 	for _i in range(25):
 		haz.step_hazards(0.1, main_inst.rov)
-	_assert(main_inst.rov.damage.get_fouled_thruster_count() >= 1, "Section 6: Lingering > 2.0 s inside Ghost Net fouls & jams a T200 propeller")
-	main_inst._on_tool_selected(ROVToolManager.ToolType.ROPE_CUTTER, true)
+	_assert(main_inst.rov.damage.get_fouled_thruster_count() >= 1, "Section 6: Lingering > 2.0 s inside Ghost Net fouls & jams a MITRAS propeller")
+	main_inst._on_tool_selected(ROVToolManager.ToolType.ROPE_CUTTER)
 	main_inst.tool_mgr.on_tool_pressed(main_inst.rov, main_inst.world_arena, haz)
 	_assert(bool(haz.ghost_nets[0]["cut"]) and main_inst.rov.damage.get_fouled_thruster_count() == 0, "Section 6: Rotary Rope Cutter slices Ghost Net & frees fouled propeller")
 
@@ -607,7 +628,7 @@ func _test_section6_tools_hazards_and_photo(main_inst: MainApp) -> void:
 	var hs0_node: Node3D = hs0["node"] as Node3D
 	var hs0_start_y: float = hs0_node.global_position.y
 	main_inst.rov.reset_pose(hs0_node.global_position + Vector3(0.0, 0.5, 0.8), 0.0)
-	main_inst._on_tool_selected(ROVToolManager.ToolType.LIFT_BAG, true)
+	main_inst._on_tool_selected(ROVToolManager.ToolType.LIFT_BAG)
 	main_inst.tool_mgr.on_tool_pressed(main_inst.rov, main_inst.world_arena, haz)
 	_assert(bool(hs0["bag_attached"]), "Section 6: Lift Bag attaches to 16.5 kg Engine Block")
 	for _i in range(36):
@@ -625,7 +646,7 @@ func _test_section6_tools_hazards_and_photo(main_inst: MainApp) -> void:
 	_assert(not bool(rej_dirty["ok"]), "Section 6: Inspection photo rejects uncleaned biofouled weld patch")
 
 	main_inst.rov.reset_pose(bp0_pos + Vector3(0.0, 0.0, 0.85), 0.0)
-	main_inst._on_tool_selected(ROVToolManager.ToolType.CLEANING_BRUSH, true)
+	main_inst._on_tool_selected(ROVToolManager.ToolType.CLEANING_BRUSH)
 	for _i in range(28):
 		main_inst.tool_mgr.step_tool(0.1, true, main_inst.rov, main_inst.world_arena, haz)
 	_assert(bool(bp0["cleaned"]), "Section 6: Cleaning Brush dissolves algae crust & exposes structural weld crack")
@@ -647,13 +668,14 @@ func _test_section6_tools_hazards_and_photo(main_inst: MainApp) -> void:
 	main_inst.rov.config.accessories["has_lasers"] = prev_has_lasers
 
 	# 4) Thermal Probe 3-second hold at Hydrothermal Vent
-	main_inst._on_tool_selected(ROVToolManager.ToolType.THERMAL_PROBE, true)
+	main_inst._on_tool_selected(ROVToolManager.ToolType.THERMAL_PROBE)
 	main_inst.rov.reset_pose(main_inst.world_arena.vent_positions[0] + Vector3(0.0, 0.6, 0.6), 0.0)
 	for _i in range(34):
 		main_inst.tool_mgr.step_tool(0.1, true, main_inst.rov, main_inst.world_arena, haz)
 	_assert(haz.probed_vents_count >= 1, "Section 6: Thermal/Radiation Probe logs certified hydrothermal vent telemetry after 3s hold")
 
-	main_inst._on_tool_selected(ROVToolManager.ToolType.GRIPPER, true)
+	main_inst._on_tool_selected(ROVToolManager.ToolType.GRIPPER)
+	main_inst._dive_session_started = started
 	main_inst.rov.perform_full_maintenance()
 	haz.reset_all()
 	await process_frame
@@ -1053,7 +1075,7 @@ func _test_physics_engine_upgrades(main_inst: MainApp) -> void:
 	# 6) Structure Wake Shelter & Karman Vortex + Tether Winch Reel-In
 	main_inst.world_arena._sim_time = 2.5
 	var free_flow: Vector3 = main_inst.world_arena.sample_fluid_velocity(Vector3(0.0, -14.0, -22.0), Vector3(0.0, 0.0, -1.0))
-	var wake_flow: Vector3 = main_inst.world_arena.sample_fluid_velocity(Vector3(-18.0, -14.0, -28.0), Vector3(0.0, 0.0, -1.0))
+	var wake_flow: Vector3 = main_inst.world_arena.sample_fluid_velocity(Vector3(-7.5, -14.0, -38.0), Vector3(0.0, 0.0, -1.0))
 	_assert(absf(wake_flow.z) < absf(free_flow.z) * 0.85 and absf(wake_flow.x) > 0.01, "Physics v3.1: Jacket Rig leeward wake shelters axial flow (%.2f vs %.2f) + excites vortex (%.2f)" % [wake_flow.z, free_flow.z, wake_flow.x])
 
 	main_inst.tether.reset_chain(Vector3(0.0, -1.55, 2.4), Vector3(0.0, -2.0, -5.0))
@@ -1321,7 +1343,7 @@ func _test_hydrostatic_balancing_matrix(main_inst: MainApp) -> void:
 	r.reset_pose(Vector3(0.0, -4.0, 0.0), 0.0)
 	r.thruster_temps_c.fill(45.0)
 	for _k in range(90):
-		r.pilot_surge = 1.0; r.pilot_yaw = 1.0; r.pilot_gain = 1.0
+		r.pilot_surge = 1.0; r.pilot_yaw = 0.0; r.pilot_gain = 1.0
 		await physics_frame
 	var rise_acrylic: float = r.thruster_temps_c[0] - 45.0
 
@@ -1334,11 +1356,13 @@ func _test_hydrostatic_balancing_matrix(main_inst: MainApp) -> void:
 	r.reset_pose(Vector3(0.0, -4.0, 0.0), 0.0)
 	r.thruster_temps_c.fill(45.0)
 	for _k in range(90):
-		r.pilot_surge = 1.0; r.pilot_yaw = 1.0; r.pilot_gain = 1.0
+		r.pilot_surge = 1.0; r.pilot_yaw = 0.0; r.pilot_gain = 1.0
 		await physics_frame
 	var rise_aluminum: float = r.thruster_temps_c[0] - 45.0
 
 	# Task 8 ESC thermal bands: 107°C throttles to <=75% & accumulates thermal stress; >=118°C burns permanently
+	r.reset_pose(Vector3(0.0, -4.0, 0.0), 0.0)
+	r.pilot_surge = 0.0; r.pilot_yaw = 0.0
 	r.thruster_temps_c[0] = 107.0
 	r.set_motor_test(0, 1.0, 2.0)
 	for _k in range(26):
@@ -1521,7 +1545,7 @@ func _test_v42_environments_sky_and_currents(main_inst: MainApp) -> void:
 	mm.select_branch("workshop", false)
 	_assert(mm.get_expanded_branch() == "workshop" and mm.get_active_page() == "ws_fleet" and mm._pages["ws_fleet"].visible and not mm._pages["env_water"].visible and not mm._pages["ops_missions"].visible, "v4.3 TreeMenu: 'workshop' branch isolates vehicle editing (ws_fleet only)")
 	mm.select_page("ws_kits")
-	_assert(mm.get_active_page() == "ws_kits" and mm._pages["ws_kits"].visible and not mm._pages["ws_fleet"].visible, "v4.3 TreeMenu: Sub-branch 'ws_kits' switches cleanly inside Araç & Atölye")
+	_assert(not mm._leaf_btns.ws_kits.visible and not mm._pages.ws_kits.visible and mm.get_active_page() == "ws_fleet", "Equipment changes are only available from the workshop")
 	mm.select_branch("env", false)
 	_assert(mm.get_expanded_branch() == "env" and mm.get_active_page() == "env_water" and mm._pages["env_water"].visible and not mm._pages["ws_kits"].visible, "v4.3 TreeMenu: 'env' branch collapses workshop and isolates water optics")
 	mm._on_pick_water_profile(UnderwaterWorld.EnvironmentProfile.COASTAL_REEF)
@@ -1534,7 +1558,7 @@ func _test_v42_environments_sky_and_currents(main_inst: MainApp) -> void:
 	mm.select_branch("sys", false)
 	_assert(mm.get_expanded_branch() == "sys" and mm.get_active_page() == "sys_controls", "v4.3 TreeMenu: 'sys' branch opens controls summary cleanly")
 	mm.select_page("ws_balance")
-	_assert(mm.get_expanded_branch() == "workshop" and mm.get_active_page() == "ws_balance" and not mm._leaf_btns.has("ws_garage"), "v4.4 UX: Dedicated 'ws_balance' page active & external CAD 'ws_garage' hidden from visible tree")
+	_assert(mm.get_expanded_branch() == "workshop" and mm.get_active_page() == "ws_balance" and mm._leaf_btns.has("ws_garage"), "v4.4 UX: Dedicated 'ws_balance' page active & external CAD 'ws_garage' visible (AX-02)")
 	mm.set_matte_backdrop(true)
 	_assert(mm.matte_backdrop_enabled, "v4.4 UX: Matte studio backdrop toggles ON cleanly")
 	mm.set_matte_backdrop(false)
@@ -1764,9 +1788,11 @@ func _test_v47_tasks_1_to_11(main_inst: MainApp) -> void:
 	_assert(InputCtrlRef.format_joy({"type": "btn", "index": JOY_BUTTON_A, "shift": true}, ic.controller_preset) == "L2 + Çarpı (×)", "Task 4 Preset: PlayStation button labels format L2 + Çarpı (×)")
 	ic.reset_to_defaults(InputCtrlRef.JoyProfile.ARDUSUB_STANDARD)
 
-	# Task 5: Tool Animations (mount front tool at dock first; no cutter freeze, brush spins in empty water, latch & probe active)
-	main_inst._reset_rov_to_spawn()
+	# Prepare the kit before launch. Even the dock is read-only during a dive.
+	main_inst.end_dive_to_menu()
 	main_inst._on_equipment_kit_selected("full_offshore_kit")
+	main_inst.close_cockpit_menu()
+	main_inst._reset_rov_to_spawn()
 	main_inst.rov.perform_full_maintenance()
 	main_inst.rov.set_active_front_tool(ROVToolManager.ToolType.ROPE_CUTTER)
 	main_inst.rov.trigger_cutter_snap()
@@ -1815,6 +1841,8 @@ func _test_v47_tasks_1_to_11(main_inst: MainApp) -> void:
 			if HydrostaticAssemblySolver.is_box_violating_keepout(fp_a, fs_a, ko_zones):
 				any_auto_clip = true
 	_assert(ko_zones.size() >= 10 and int(ko_res.get("keepout_violations", -1)) == 0 and not any_auto_clip, "Task 7 AutoBal: Keep-out zones protect all motors/sensors/cameras/LEDs (%d zones, 0 violations)" % ko_zones.size())
+
+	_test_auto_foam_contacts()
 
 	# Task 8: 0V Battery & 4-Tier BMS, Permanent ESC Burn, Leak Sensor & Implosion
 	var r8: ROVVehicle = main_inst.rov
@@ -1894,6 +1922,40 @@ func _test_v47_tasks_1_to_11(main_inst: MainApp) -> void:
 	await process_frame
 
 
+func _test_auto_foam_contacts() -> void:
+	for variant in ["micro_observer", "bluerov2_std", "bluerov2_heavy"]:
+		var cfg := ROVConfig.create_by_variant(variant)
+		if variant == "micro_observer":
+			cfg.apply_equipment_kit("inspection_kit")
+		elif variant == "bluerov2_std":
+			cfg.apply_equipment_kit("full_offshore_kit")
+		else:
+			cfg.set_front_tool("heavy_arm_5dof")
+		var first := HydrostaticAssemblySolver.auto_balance_config(cfg)
+		var foam := cfg.foam_blocks.duplicate(true)
+		var second := HydrostaticAssemblySolver.auto_balance_config(cfg)
+		_assert(first.ok and second.ok and foam == cfg.foam_blocks, "Repeatable auto-balance: " + variant)
+		var built := ROVAssetLoader.build_builtin_rov(cfg)
+		var model: Node3D = built.model_root
+		var contacts := 0
+		for block in cfg.foam_blocks:
+			if not str(block.id).begins_with("foam_auto_"):
+				continue
+			var pad := ROVAssetLoader.find_exact(model, "ExtraFoam_" + str(block.id)) as MeshInstance3D
+			if pad == null:
+				continue
+			var base := pad.position + Vector3.UP * pad.get_aabb().position.y
+			var top := -INF
+			for part in built.foam_nodes:
+				if part is MeshInstance3D and part.visible and not str(part.name).begins_with("ExtraFoam_"):
+					var faces := ROVAssetLoader.local_transform_in(part, model) * (part as MeshInstance3D).mesh.get_faces()
+					top = maxf(top, ROVAssetLoader._deck_height(faces, base.x, base.z))
+			if absf(top - base.y) < 0.003 and not HydrostaticAssemblySolver.is_box_violating_keepout(pad.position, pad.get_aabb().size * 0.5, HydrostaticAssemblySolver.build_keepout_zones(cfg)):
+				contacts += 1
+		_assert(contacts == 2, "Both rendered pads contact the hull and clear hardware: " + variant)
+		built.node.free()
+
+
 func _test_v46_dive_sites_and_lock(main_inst: MainApp) -> void:
 	print("--- Running v4.6 Dive Sites (Başlangıç, Havuz, Baraj Dalışı) & Mid-Dive Lock Suite ---")
 	var mf: Dictionary = EnvironmentAssetLoader.load_manifest()
@@ -1908,7 +1970,7 @@ func _test_v46_dive_sites_and_lock(main_inst: MainApp) -> void:
 	main_inst.end_dive_to_menu()
 	var mm: MainMenuOverlay = main_inst.main_menu
 	_assert(mm.is_open and mm.get_expanded_branch() == "ops" and mm.get_active_page() == "ops_summary", "v4.6 Entry: Opens on ops -> ops_summary with Dalış Bölgesi cards")
-	_assert(mm._site_btns.size() == 4 and not (mm._site_btns["havuz"] as Button).disabled and not mm._btn_end_dive.visible, "v4.6 Entry: 4 site buttons unlocked before dive & End Dive button hidden")
+	_assert(mm._site_btns.size() == 12 and UnderwaterWorld.DIVE_SITES.all(func(site): return mm._site_btns.has(site.id) and not mm._site_btns[site.id].disabled) and not mm._btn_end_dive.visible, "v4.6 Entry: 12 site buttons unlocked before dive & End Dive button hidden")
 
 	# 1) Switch to Havuz (Manifest v2: 34x22m stepped -3.8 / -6.5 m)
 	var sw_hav: bool = main_inst._on_dive_site_selected("havuz")
@@ -1962,11 +2024,12 @@ func _test_v46_dive_sites_and_lock(main_inst: MainApp) -> void:
 	_assert(not blocked_sw and w.dive_site_id == "baraj_dalisi" and w.env_profile == UnderwaterWorld.EnvironmentProfile.TURBID_LAKE, "v4.6 Lock: Site & water profile switching blocked during active dive")
 	_assert(main_inst.dive_hud._env_opt.disabled and main_inst.dive_hud._drawer_env_opt.disabled and main_inst.dive_hud._btn_env_dock.disabled and main_inst.dive_hud._btn_env_drawer.disabled, "v4.6 Lock: DiveHUD environment dropdowns & buttons disabled during dive")
 	main_inst.open_cockpit_menu()
-	_assert(mm._btn_end_dive.visible and (mm._site_btns["havuz"] as Button).disabled and mm._site_lock_lbl.visible, "v4.6 Lock: Menu shows End Dive button, lock warning & disabled site buttons mid-dive")
+	_assert(mm._btn_end_dive.visible and mm._site_btns.values().all(func(b): return b.disabled and not b.visible) and not mm._site_heading.visible, "Dive menu hides all locked site controls and keeps End Dive")
+	_assert(mm._variant_btns.values().all(func(b): return b.disabled and not b.visible) and not mm._leaf_btns.act_workshop.visible and not mm._leaf_btns.env_water.visible, "Locked vehicle, workshop and environment selectors are hidden")
 
 	# 4) End Dive -> Unlock & Restore Başlangıç
 	main_inst.end_dive_to_menu()
-	_assert(not mm._btn_end_dive.visible and not (mm._site_btns["baslangic"] as Button).disabled, "v4.6 Unlock: end_dive_to_menu unlocks site selection cleanly")
+	_assert(not mm._btn_end_dive.visible and mm._site_btns.baslangic.visible and not (mm._site_btns["baslangic"] as Button).disabled, "v4.6 Unlock: end_dive_to_menu unlocks site selection cleanly")
 	var sw_back: bool = main_inst._on_dive_site_selected("baslangic")
 	await physics_frame
 	_assert(sw_back and w.dive_site_id == "baslangic" and w.env_profile == UnderwaterWorld.EnvironmentProfile.OPEN_SEA, "v4.6 Restore: Switches back to Başlangıç (OPEN_SEA) cleanly")
@@ -2148,4 +2211,727 @@ func _test_v5_blender_integration_and_scenes(main_inst: MainApp) -> void:
 		var wpos: Vector3 = wcam.global_position if wcam != null else Vector3(99, -99, 99)
 		_assert(absf(wpos.x) <= 6.60 and wpos.y >= 0.22 and wpos.y <= 4.92 and absf(wpos.z) <= 4.60, "v5.2 WorkshopCam: Hangar camera stays strictly inside room & above floor (pos=%.2f, %.2f, %.2f)" % [wpos.x, wpos.y, wpos.z])
 		ws_cam_t.queue_free()
+		await process_frame
+
+
+func _test_v6_external_cad_3mf_pbr_glb_swap_and_persistence() -> void:
+	# 1) Layer 1: Native .3mf importer via CADImporter (zero FreeCAD, exact mm units, hierarchy, enclosures & thrusters)
+	var r3: Dictionary = CADImporter.load_cad_file("res://sample_cad/taktik_rov_3mf.3mf", -1.0, false, true)
+	_assert(bool(r3.get("ok", false)), "v6 3MF: Native .3mf ROV loads cleanly without FreeCAD")
+	_assert(is_equal_approx(float(r3.get("detected_scale", 0.0)), 0.001), "v6 3MF: Exact unit_scale_m=0.001 honored from 3MF XML")
+	var parts3: Array[Dictionary] = []
+	for p in r3.get("parts", []):
+		if p is Dictionary:
+			parts3.append(p as Dictionary)
+	_assert(parts3.size() == 10, "v6 3MF: Preserves all 10 multi-part ROV components (got %d)" % parts3.size())
+	var cl3: Array[Dictionary] = []
+	for cl in r3.get("thruster_clusters", []):
+		if cl is Dictionary:
+			cl3.append(cl as Dictionary)
+	_assert(cl3.size() == 6, "v6 3MF: Auto-clusters all 6 Mitras thrusters from 3MF component instances (got %d)" % cl3.size())
+	var enc3: Array[Dictionary] = []
+	for e in r3.get("detected_enclosures", []):
+		if e is Dictionary:
+			enc3.append(e as Dictionary)
+	_assert(enc3.size() == 1 and str(enc3[0].get("material", "")) == "acrylic", "v6 3MF: Auto-detects 4-inch Acrylic pressure enclosure tube (count=%d)" % enc3.size())
+
+	# 2) Layer 2: PBR Hull Painting & Per-Part-Group Paint Overrides
+	var cfg3 := ROVConfig.create_default()
+	cfg3.design_name = "Taktik3MF_Test"
+	cfg3.variant_id = "cad"
+	cfg3.chassis_type = "cad"
+	cfg3.cad_file_path = "res://sample_cad/taktik_rov_3mf.3mf"
+	cfg3.hull_color = Color(0.10, 0.72, 0.35, 1.0)
+	cfg3.thruster_clusters = cl3
+	cfg3.cad_enclosures = enc3
+	cfg3.thrusters = CADOptimizer.build_thrusters_from_clusters(cl3)
+	cfg3.cad_optimization["paint_hull_override"] = true
+	cfg3.cad_optimization["hull_pbr_finish"] = "hull_paint"
+	cfg3.cad_optimization["part_pbr_overrides"] = {"Sasi_Aluminyum_6061": "carbon"}
+	cfg3.cad_optimization["replace_thrusters_with_glb"] = true
+	cfg3.cad_optimization["replace_enclosure_with_glb"] = true
+
+	var pbr_on: Dictionary = CADOptimizer.build_pbr_options(cfg3, parts3.size(), cl3, enc3)
+	var b_on: Dictionary = CADOptimizer.build_batched_hull_and_propellers(parts3, cl3, false, cfg3.hull_color, pbr_on)
+	_assert(int(b_on.get("skipped_thruster_parts", 0)) == 6, "v6 GLB Swap ON: Hides all 6 raw CAD thruster meshes when replace_thrusters_with_glb=true (got %d)" % int(b_on.get("skipped_thruster_parts", 0)))
+	_assert(int(b_on.get("skipped_enclosure_parts", 0)) >= 1, "v6 GLB Swap ON: Hides raw CAD pressure enclosure tube when replace_enclosure_with_glb=true (got %d)" % int(b_on.get("skipped_enclosure_parts", 0)))
+
+	# Verify hydrostatics stay IDENTICAL whether visual GLB swap is ON or OFF!
+	var bal_on: Dictionary = CADOptimizer.compute_wetted_and_enclosed_mass_balance(parts3, 1025.0)
+	cfg3.cad_optimization["replace_thrusters_with_glb"] = false
+	cfg3.cad_optimization["replace_enclosure_with_glb"] = false
+	var pbr_off: Dictionary = CADOptimizer.build_pbr_options(cfg3, parts3.size(), cl3, enc3)
+	var b_off: Dictionary = CADOptimizer.build_batched_hull_and_propellers(parts3, cl3, false, cfg3.hull_color, pbr_off)
+	var bal_off: Dictionary = CADOptimizer.compute_wetted_and_enclosed_mass_balance(parts3, 1025.0)
+	_assert(int(b_off.get("skipped_thruster_parts", -1)) == 0 and int(b_off.get("skipped_enclosure_parts", -1)) == 0, "v6 GLB Swap OFF: User toggle restores raw CAD thruster & enclosure meshes cleanly")
+	_assert(is_equal_approx(float(bal_on["dry_mass_kg"]), float(bal_off["dry_mass_kg"])) and is_equal_approx(float(bal_on["displaced_volume_liters"]), float(bal_off["displaced_volume_liters"])), "v6 Hydrostatics: Visual GLB swap NEVER alters CAD mass or displaced volume")
+
+	# 3) Layer 3: ROVVehicle spawns real Blender GLB thrusters + Blender GLB Acrylic enclosure underwater!
+	cfg3.cad_optimization["replace_thrusters_with_glb"] = true
+	cfg3.cad_optimization["replace_enclosure_with_glb"] = true
+	var rov_v6 := ROVVehicle.new()
+	rov_v6.config = cfg3.duplicate_config()
+	root.add_child(rov_v6)
+	await process_frame
+	_assert(rov_v6.last_cad_glb_thrusters_spawned == 6, "v6 ROVVehicle: Spawns all 6 Blender GLB Mitras thrusters on CAD vehicle (got %d)" % rov_v6.last_cad_glb_thrusters_spawned)
+	_assert(rov_v6.last_cad_glb_enclosures_spawned == 1, "v6 ROVVehicle: Spawns 1 Blender GLB 4-inch Acrylic enclosure tube with internal electronics (got %d)" % rov_v6.last_cad_glb_enclosures_spawned)
+	var props_ok: int = 0
+	for pn in rov_v6._propeller_nodes:
+		if pn != null and is_instance_valid(pn):
+			props_ok += 1
+	_assert(props_ok == 6, "v6 ROVVehicle: All 6 swapped Blender GLB thrusters expose live spinning propeller nodes (got %d)" % props_ok)
+	rov_v6.queue_free()
+	await process_frame
+
+	# 4) Layer 4: Persistent Custom Vehicle Library (save -> round-trip -> discover -> delete)
+	var saved_p: String = ROVConfig.save_custom_vehicle_to_library(cfg3)
+	_assert(not saved_p.is_empty() and FileAccess.file_exists(saved_p), "v6 Persistence: Saves custom CAD vehicle permanently to user://designs/ (%s)" % saved_p)
+	var reloaded3: ROVConfig = ROVConfig.load_from_file(saved_p)
+	_assert(reloaded3 != null and bool(reloaded3.cad_optimization.get("replace_thrusters_with_glb", false)) and bool(reloaded3.cad_optimization.get("replace_enclosure_with_glb", false)) and bool(reloaded3.cad_optimization.get("paint_hull_override", false)) and str((reloaded3.cad_optimization.get("part_pbr_overrides", {}) as Dictionary).get("Sasi_Aluminyum_6061", "")) == "carbon" and reloaded3.cad_enclosures.size() == 1, "v6 Persistence: Round-trips PBR overrides, hull paint, GLB swap flags & detected enclosures")
+	var lib_list: Array[Dictionary] = ROVConfig.discover_garage_designs()
+	var found_in_lib: bool = false
+	for item in lib_list:
+		if str(item.get("path", "")) == saved_p:
+			found_in_lib = true
+			break
+	_assert(found_in_lib, "v6 Persistence: Newly saved custom CAD vehicle appears in discover_garage_designs() library")
+
+	# Verify WorkshopScene _variant_opt exposes saved custom vehicle alongside the 5 built-in ROVs
+	var ws_pk := load("res://scenes/workshop_scene.tscn") as PackedScene
+	if ws_pk != null:
+		var ws_p := ws_pk.instantiate() as Node3D
+		root.add_child(ws_p)
+		await process_frame
+		var vopt: OptionButton = ws_p.get("_variant_opt") as OptionButton
+		var has_custom_opt: bool = false
+		if vopt != null:
+			for oi in range(vopt.item_count):
+				if str(vopt.get_item_metadata(oi)) == "custom::" + saved_p:
+					has_custom_opt = true
+					break
+		_assert(has_custom_opt, "v6 Persistence: WorkshopScene variant dropdown lists saved custom CAD vehicle as selectable")
+		ws_p.queue_free()
+		await process_frame
+
+	# Clean up test custom design via delete API
+	_assert(ROVConfig.delete_garage_design(saved_p) and not FileAccess.file_exists(saved_p), "v6 Persistence: delete_garage_design() cleanly removes saved custom vehicle")
+
+
+func _test_v6_thruster_mount_roll_and_flush_foam() -> void:
+	# 1) Roll Z invariance: rotating a thruster around its thrust axis MUST NEVER change thrust direction!
+	var base_t := ROVConfig.make_thruster("RollTest", Vector3(0.12, 0.0, -0.16), Vector3(0.0, 34.7, 0.0), 5.25, 4.10, 24.0, false, 1, "MITRAS")
+	var d0: Vector3 = ROVConfig.get_thruster_force_dir_local(base_t)
+	var max_err: float = 0.0
+	for rz in [0.0, 45.0, 90.0, -90.0, 180.0, -135.0]:
+		base_t["rotation_deg"] = [0.0, 34.7, rz]
+		var di: Vector3 = ROVConfig.get_thruster_force_dir_local(base_t)
+		max_err = maxf(max_err, d0.distance_to(di))
+	_assert(max_err < 1e-5, "v6.1 MountRoll: Changing Roll Z (0/45/90/-90/180/-135) leaves thrust vector unchanged (err=%.6f)" % max_err)
+
+	# Also verify vertical thruster roll math & ArduSubLayoutMatcher preservation across yaw re-parameterization
+	var vert_t := ROVConfig.make_thruster("VertInward", Vector3(0.11, 0.0, 0.0), Vector3(89.7, 89.2, 180.0), 5.25, 4.10, 24.0, false, 1, "MITRAS")
+	var ob_v := Basis.from_euler(Vector3(deg_to_rad(89.7), deg_to_rad(89.2), deg_to_rad(180.0)), EULER_ORDER_YXZ)
+	var orig_up_v: Vector3 = (ob_v * Vector3.UP).normalized()
+	vert_t["cad_mount_dir"] = [orig_up_v.x, orig_up_v.y, orig_up_v.z]
+	var snapped_v: Dictionary = ArduSubLayoutMatcher.snap_single_thruster_to_nearest_axis(vert_t)
+	var sr_v: Array = snapped_v["rotation_deg"] as Array
+	var nb_v := Basis.from_euler(Vector3(deg_to_rad(float(sr_v[0])), deg_to_rad(float(sr_v[1])), deg_to_rad(float(sr_v[2]))), EULER_ORDER_YXZ)
+	var snapped_up_v: Vector3 = (nb_v * Vector3.UP).normalized()
+	_assert(orig_up_v.dot(snapped_up_v) > 0.999, "v6.1 MountRoll: snap_single_thruster preserves vertical bracket world direction (dot=%.4f, rot=%s)" % [orig_up_v.dot(snapped_up_v), str(sr_v)])
+
+	# 2) Compute Roll math sanity checks
+	_assert(
+		is_equal_approx(CADOptimizer.compute_roll_deg_for_mount_dir(0.0, 0.0, Vector3(-1.0, 0.0, 0.0)), 90.0)
+		and is_equal_approx(CADOptimizer.compute_roll_deg_for_mount_dir(0.0, 0.0, Vector3(1.0, 0.0, 0.0)), -90.0)
+		and is_equal_approx(CADOptimizer.compute_roll_deg_for_mount_dir(0.0, 0.0, Vector3(0.0, -1.0, 0.0)), 180.0)
+		and is_equal_approx(CADOptimizer.compute_roll_deg_for_mount_dir(0.0, 0.0, Vector3(0.0, 1.0, 0.0)), 0.0),
+		"v6.1 MountRoll: compute_roll_deg_for_mount_dir maps -X/+X/-Y/+Y -> +90/-90/180/0 deg"
+	)
+
+	# 3) Real AX.step auto bracket orientation + duplicate krom-aparat hiding + matcher preservation + flush foam seating
+	var ax_path := "res://tools/blender/out/AX.step"
+	if FileAccess.file_exists(ax_path):
+		var ax_res: Dictionary = CADImporter.load_cad_file(ax_path, -1.0, false, true, Color(0.76, 0.11, 0.14), "+X", "-Z")
+		_assert(bool(ax_res.get("ok", false)), "v6.1 AX: AX.step loads cleanly with (+X, -Z) bow/up orientation")
+		var ax_parts: Array[Dictionary] = []
+		for p in ax_res.get("parts", []):
+			if p is Dictionary:
+				ax_parts.append(p as Dictionary)
+		var ax_clusters: Array[Dictionary] = []
+		for cl in ax_res.get("thruster_clusters", []):
+			if cl is Dictionary:
+				ax_clusters.append(cl as Dictionary)
+		_assert(ax_clusters.size() == 6, "v6.1 AX: Detects 6 Mitras thruster clusters (got %d)" % ax_clusters.size())
+
+		var side_ok: int = 0
+		var vert_ok: int = 0
+		var brk_ok: int = 0
+		for cl in ax_clusters:
+			var r: Array = cl.get("rotation_deg", [0, 0, 0])
+			var rz: float = float(r[2])
+			var td: Array = cl.get("thrust_dir", [0, 0, -1])
+			var bp: Array = cl.get("bracket_part_names", []) as Array
+			if not bp.is_empty():
+				brk_ok += 1
+			if absf(float(td[1])) > 0.7:
+				if absf(absf(rz) - 180.0) < 5.0:
+					vert_ok += 1
+			else:
+				if absf(absf(rz) - 90.0) < 5.0:
+					side_ok += 1
+		_assert(side_ok == 4 and vert_ok == 2 and brk_ok == 6, "v6.1 AX: Auto-detects side brackets on M1-M4 (+-90 deg), inward on M5-M6 (180 deg) & all 6 krom-aparat (H=%d, V=%d, Brk=%d)" % [side_ok, vert_ok, brk_ok])
+
+		# Ensure ArduSub Vectored-6 layout matching preserves world-space mount_dir on ALL 6 AX thrusters
+		var ax_cfg := ROVConfig.new()
+		ax_cfg.variant_id = "cad"
+		ax_cfg.chassis_type = "cad"
+		ax_cfg.cad_file_path = ax_path
+		ax_cfg.hull_size_hint = (ax_res["aabb"] as AABB).size
+		ax_cfg.thruster_clusters = ax_clusters
+		ax_cfg.thrusters = CADOptimizer.build_thrusters_from_clusters(ax_clusters)
+		var m_res: Dictionary = ArduSubLayoutMatcher.apply_frame_layout_preserving_positions(ax_cfg.thrusters, 1)
+		var kept_mount_cnt: int = 0
+		for mt in (m_res.get("thrusters", []) as Array):
+			var mtd: Dictionary = mt as Dictionary
+			var md_a: Array = mtd.get("cad_mount_dir", []) as Array
+			var r_a: Array = mtd.get("rotation_deg", [0, 0, 0]) as Array
+			if md_a.size() >= 3:
+				var want_md := Vector3(float(md_a[0]), float(md_a[1]), float(md_a[2])).normalized()
+				var mb := Basis.from_euler(Vector3(deg_to_rad(float(r_a[0])), deg_to_rad(float(r_a[1])), deg_to_rad(float(r_a[2]))), EULER_ORDER_YXZ)
+				var got_md: Vector3 = (mb * Vector3.UP).normalized()
+				if want_md.dot(got_md) > 0.96:
+					kept_mount_cnt += 1
+		_assert(bool(m_res.get("ok", false)) and kept_mount_cnt == 6, "v6.1 AX: ArduSubLayoutMatcher preserves bracket mount_dir on all 6 AX thrusters (kept=%d/6)" % kept_mount_cnt)
+
+		# Ensure GLB swap hides krom-aparat duplicates while keeping Bileşen14 & X dikey motor sabitleme chassis plates visible!
+		ax_cfg.cad_optimization["replace_thrusters_with_glb"] = true
+		var ax_pbr: Dictionary = CADOptimizer.build_pbr_options(ax_cfg, ax_parts.size(), ax_clusters, [])
+		var rep_set: Dictionary = ax_pbr.get("extra_replaced_thruster_parts", {}) as Dictionary
+		var hid_krom: int = 0
+		var hid_plate: int = 0
+		for k in rep_set.keys():
+			var ks: String = str(k).to_lower()
+			if ks.find("krom-aparat") >= 0:
+				hid_krom += 1
+			if ks.find("bileşen14") >= 0 or ks.find("bilesen14") >= 0 or ks.find("dikey motor sabitleme") >= 0:
+				hid_plate += 1
+		_assert(hid_krom == 6 and hid_plate == 0, "v6.1 AX: GLB swap hides 6 duplicated krom-aparat brackets & keeps chassis plates (krom=%d, plates_hidden=%d)" % [hid_krom, hid_plate])
+
+		# Verify flush foam seating (ZERO mid-air floating above AX sigma rails!)
+		var ax_bal: Dictionary = CADOptimizer.compute_wetted_and_enclosed_mass_balance(ax_parts, 1025.0)
+		var deck_b: Vector2 = CADOptimizer.estimate_chassis_deck_bounds_y(ax_parts, ax_res["aabb"] as AABB)
+		ax_cfg.cad_base_mass_kg = maxf(0.5, float(ax_bal["dry_mass_kg"]))
+		ax_cfg.cad_base_volume_l = maxf(0.2, float(ax_bal["displaced_volume_liters"]))
+		ax_cfg.cad_base_cog = ax_bal["cog_offset"] as Vector3
+		ax_cfg.cad_base_cob = ax_bal["cob_offset"] as Vector3
+		ax_cfg.set_meta("cad_deck_bottom_y", deck_b.x)
+		ax_cfg.set_meta("cad_deck_top_y", deck_b.y)
+		var ab_ax: Dictionary = HydrostaticAssemblySolver.auto_balance_config(ax_cfg, 0.16, 1025.0)
+		var max_gap_m: float = -999.0
+		var foam_cnt: int = 0
+		for fb in ax_cfg.foam_blocks:
+			foam_cnt += 1
+			var fp: Array = fb["position"] as Array
+			var fs: Array = fb["base_size_m"] as Array
+			var f_bot: float = float(fp[1]) - float(fs[1]) * 0.5
+			max_gap_m = maxf(max_gap_m, f_bot - deck_b.y)
+		_assert(bool(ab_ax.get("ok", false)) and foam_cnt >= 2 and max_gap_m <= 0.002, "v6.1 AX FlushFoam: Auto-balance seats %d foam blocks flush on deck (max_air_gap=%.4fm <= 0.002m, net=%+.2f, P=%+.1f)" % [foam_cnt, max_gap_m, float(ab_ax.get("net_buoyancy_kgf", 0.0)), float(ab_ax.get("static_pitch_deg", 0.0))])
+
+
+func _test_v7_usv_overhaul_packets_abc() -> void:
+	print("--- v7.0 USV Overhaul Suite (Paket A + Paket B + Paket C) ---")
+
+	# ---- PAKET A1: Concentric Multi-Ring Ocean LOD Mesh & Water Shader ----
+	var lod_mesh: ArrayMesh = UnderwaterWorld.build_ocean_lod_mesh()
+	var lod_verts: PackedVector3Array = lod_mesh.surface_get_arrays(0)[Mesh.ARRAY_VERTEX] as PackedVector3Array if (lod_mesh != null and lod_mesh.get_surface_count() > 0) else PackedVector3Array()
+	var max_r: float = 0.0
+	var min_nonzero_r: float = 9999.0
+	for v in lod_verts:
+		var r: float = Vector2(v.x, v.z).length()
+		if r > max_r:
+			max_r = r
+		if r > 0.01 and r < min_nonzero_r:
+			min_nonzero_r = r
+	_assert(lod_mesh != null and lod_verts.size() >= 5000 and max_r >= 700.0 and min_nonzero_r < 0.70, "v7 A1 OceanLOD: Radial LOD mesh built (%d verts, r_inner=%.3fm, r_outer=%.1fm)" % [lod_verts.size(), min_nonzero_r, max_r])
+
+	var world_a := UnderwaterWorld.new()
+	root.add_child(world_a)
+	await process_frame
+	world_a.load_dive_site("acik_deniz_kemi")
+	await process_frame
+	_assert(world_a.is_using_ocean_lod_mesh(), "v7 A1 OceanLOD: Open-ocean site activates concentric radial LOD water mesh")
+	var wx_st0: Dictionary = world_a.get_weather_state()
+	_assert(wx_st0.has("night_factor") and wx_st0.has("wind_mps") and wx_st0.has("wind_dir_deg") and wx_st0.has("rain_01"), "v7 A1 WeatherState: Exposes night_factor, wind_mps, wind_dir_deg, rain_01")
+
+	# ---- PAKET A2: Organic Lighting-Aware SurfaceFX & Tether Churn ----
+	var sfx_node := SurfaceFX.new()
+	var dummy_vessel := Node3D.new()
+	root.add_child(dummy_vessel)
+	root.add_child(sfx_node)
+	await process_frame
+	for step_i in range(6):
+		dummy_vessel.global_position = Vector3(0.0, 0.0, -float(step_i) * 0.75)
+		sfx_node.update_fx(0.10, dummy_vessel, 4.5, float(step_i) * 0.1, 0.25, 0.4, 0.7, 0.62, 0.92, Color(0.28, 0.36, 0.55), true, dummy_vessel.global_position + Vector3(0, 0.2, 0.5))
+	var wake_mat: Material = sfx_node.get_wake_material()
+	_assert(wake_mat is ShaderMaterial, "v7 A2 SurfaceFX: Kelvin wake uses organic ShaderMaterial (not unshaded plastic strip)")
+	_assert(sfx_node.get_last_night_factor() >= 0.90, "v7 A2 SurfaceFX: Wake & spray receive live night_factor (%.2f)" % sfx_node.get_last_night_factor())
+	_assert(sfx_node.is_tether_drag_fx_emitting(), "v7 A2 SurfaceFX: Tether-drag churn emits when tether_drag_active=true")
+	sfx_node.update_fx(0.10, dummy_vessel, 0.2, 1.0, 0.15, 0.0, 0.0, 0.62, 0.0, Color.WHITE, false, Vector3.ZERO)
+	_assert(not sfx_node.is_tether_drag_fx_emitting(), "v7 A2 SurfaceFX: Tether-drag churn stops cleanly when tether_drag_active=false")
+	sfx_node.queue_free()
+	dummy_vessel.queue_free()
+
+	# ---- PAKET A3 & C-WORLD: Slalom Competition, Harbor Service Zone, Echosounder & Wreck Shafts ----
+	var lm: OpenOceanLandmarks = world_a.open_ocean_landmarks as OpenOceanLandmarks
+	_assert(lm != null, "v7 A3 Landmarks: OpenOceanLandmarks present on acik_deniz_kemi")
+	if lm != null:
+		var h_zone: Vector3 = lm.get_harbor_service_zone_world()
+		_assert(lm.is_in_harbor_service_zone(h_zone) and not lm.is_in_harbor_service_zone(h_zone + Vector3(120.0, 0.0, 120.0)), "v7 C HarborService: Service berth zone detects inside & rejects offshore")
+		# Check Echosounder obstacle height on MV Anatolia, SS Marmara & open water
+		var mv_pos: Vector3 = lm.get_landmark_pos("freighter")
+		var mv_sb: float = world_a.get_seabed_height(mv_pos.x, mv_pos.z)
+		var mv_echo: Dictionary = lm.get_echosounder_obstacle_height(mv_pos.x, mv_pos.z, mv_sb)
+		_assert(bool(mv_echo.get("is_object", false)) and str(mv_echo.get("label", "")).find("ANATOLIA") >= 0 and float(mv_echo.get("top_y", mv_sb)) > mv_sb, "v7 B3 Echosounder: Detects MV Anatolia keel profile (%s, top_y=%.1fm)" % [str(mv_echo.get("label", "")), float(mv_echo.get("top_y", 0.0))])
+		var wr_pos: Vector3 = lm.get_landmark_pos("wreck")
+		var wr_sb: float = world_a.get_seabed_height(wr_pos.x, wr_pos.z)
+		var wr_echo: Dictionary = lm.get_echosounder_obstacle_height(wr_pos.x, wr_pos.z, wr_sb)
+		_assert(bool(wr_echo.get("is_object", false)) and str(wr_echo.get("label", "")).find("MARMARA") >= 0, "v7 B3 Echosounder: Detects SS Marmara sunken wreck silhouette (%s)" % str(wr_echo.get("label", "")))
+		var open_sb: float = world_a.get_seabed_height(400.0, 400.0)
+		var open_echo: Dictionary = lm.get_echosounder_obstacle_height(400.0, 400.0, open_sb)
+		_assert(not bool(open_echo.get("is_object", true)), "v7 B3 Echosounder: Open sea returns clean seabed with is_object=false")
+		# Per-vessel records + split delta + buoy graze check
+		lm.set_active_vessel_id("kemi_jet")
+		lm.load_vessel_records({"kemi_jet": 42.5, "kemi_utras": 68.0})
+		_assert(is_equal_approx(lm.get_vessel_best_lap("kemi_jet"), 42.5) and is_equal_approx(lm.get_vessel_best_lap("kemi_utras"), 68.0), "v7 C Slalom: Loads and separates per-vessel best lap records")
+		var sl_st_chk: Dictionary = lm.get_slalom_state(Vector3.ZERO)
+		_assert(sl_st_chk.has("last_split_delta_s") and sl_st_chk.has("has_split_delta") and sl_st_chk.has("vessel_best_lap_s") and sl_st_chk.has("buoy_grazes"), "v7 C Slalom: get_slalom_state exposes split delta, vessel best, and buoy_grazes")
+		# Verify buoy graze signal fires when skimming a gate buoy
+		var grazed_box: Array[int] = [0]
+		lm.slalom_buoy_grazed.connect(func(_gi: int, _ps: float): grazed_box[0] += 1)
+		var g0_pos: Vector3 = sl_st_chk.get("next_gate_pos", Vector3.ZERO) as Vector3
+		# Pass near gate 0 port/stbd buoy offset (~half gate width = 4.5m -> scan offsets around g0_pos)
+		var gate_w: float = float(sl_st_chk.get("gate_width_m", 9.0))
+		for ang_i in range(16):
+			var a: float = float(ang_i) * TAU / 16.0
+			var probe: Vector3 = g0_pos + Vector3(cos(a) * gate_w * 0.5, 0.0, sin(a) * gate_w * 0.5)
+			lm.update_slalom(0.05, probe)
+			if grazed_box[0] > 0:
+				break
+		_assert(grazed_box[0] >= 1, "v7 C Slalom: Buoy graze detection triggers slalom_buoy_grazed + time penalty")
+
+	# Verify enclosed dive site restores PlaneMesh
+	world_a.load_dive_site("havuz")
+	await process_frame
+	_assert(not world_a.is_using_ocean_lod_mesh(), "v7 A1 OceanLOD: Enclosed pool site restores standard PlaneMesh")
+	world_a.queue_free()
+	await process_frame
+
+	# ---- PAKET B2: USV Scale, Recessed Cradle, Locking Straps & Speed/Buoyancy Invariants ----
+	var cfg_u := USVConfig.create_by_variant("kemi_utras")
+	var cfg_j := USVConfig.create_by_variant("kemi_jet")
+	var cfg_c := USVConfig.create_by_variant("kemi_carrier")
+	var cfg_b := USVConfig.create_by_variant("blueboat")
+	_assert(cfg_u.length_m >= 1.45 and cfg_c.length_m >= 1.60 and cfg_b.length_m >= 1.50, "v7 B2 Scale: All USV platforms upgraded to realistic ROV-carrier scale (U=%.2fm, C=%.2fm, B=%.2fm)" % [cfg_u.length_m, cfg_c.length_m, cfg_b.length_m])
+	_assert(is_equal_approx(cfg_j.max_thrust_fwd_n, cfg_u.max_thrust_fwd_n * 2.5), "v7 B2 Invariant: Kemi Jet thrust (%.1fN) == 2.5 x Kemi Utras (%.1fN)" % [cfg_j.max_thrust_fwd_n, cfg_u.max_thrust_fwd_n])
+	_assert(cfg_b.propulsion_type == "dual_prop", "v7 B2 Invariant: BlueBoat propulsion strictly dual_prop (never waterjet)")
+
+	var built_k: Dictionary = DegzKemiModel.build_vessel(cfg_u)
+	var built_b: Dictionary = BlueBoatModel.build_vessel(cfg_b)
+	_assert(built_k.get("winch_cam") is Camera3D and built_k.get("cradle_straps") is Node3D, "v7 B2+C Models: DegzKemiModel builds winch_cam and cradle_straps")
+	_assert(built_b.get("winch_cam") is Camera3D and built_b.get("cradle_straps") is Node3D, "v7 B2+C Models: BlueBoatModel builds winch_cam and cradle_straps")
+	if built_k.get("root") is Node: (built_k["root"] as Node).free()
+	if built_b.get("root") is Node: (built_b["root"] as Node).free()
+
+	# ---- v8.0 BLENDER 5.3 USV GLB ASSET & BINDING VERIFICATION ----
+	for usv_vid in ["kemi_utras", "kemi_jet", "kemi_carrier", "blueboat"]:
+		_assert(USVAssetLoaderRef.has_builtin_glb(usv_vid), "v8 BlenderUSV: Built-in GLB exists for %s" % usv_vid)
+		var u_cfg := USVConfig.create_by_variant(usv_vid)
+		u_cfg.carry_rov_enabled = true
+		u_cfg.has_dvl = true
+		u_cfg.has_sonar = true
+		var b_res: Dictionary = BlueBoatModel.build_vessel(u_cfg) if usv_vid == "blueboat" else DegzKemiModel.build_vessel(u_cfg)
+		var unmapped: PackedStringArray = b_res.get("unmapped_materials", PackedStringArray()) as PackedStringArray
+		_assert(bool(b_res.get("uses_blender_glb", false)) and unmapped.is_empty(), "v8 BlenderUSV: %s loads Blender GLB with 0 unmapped materials (unmapped=%s)" % [usv_vid, str(unmapped)])
+		var ca_n: Node3D = b_res.get("cradle_anchor") as Node3D
+		var ca_unit_scale: bool = (ca_n != null and ca_n.scale.is_equal_approx(Vector3.ONE))
+		var props_arr: Array = b_res.get("prop_nodes", []) as Array
+		var need_props: int = 1 if usv_vid == "kemi_jet" else 2
+		_assert(ca_unit_scale and b_res.get("winch_cam") is Camera3D and b_res.get("lars_cradle") is Node3D and b_res.get("cradle_straps") is Node3D and b_res.get("dvl_pod") is Node3D and b_res.get("sonar_pod") is Node3D and props_arr.size() >= need_props, "v8 BlenderUSV: %s binds cradle_anchor(1x), winch_cam, LARS, straps, DVL, Sonar & %d props" % [usv_vid, props_arr.size()])
+		if usv_vid == "kemi_jet":
+			var bn: Node3D = b_res.get("bucket_node") as Node3D
+			_assert(b_res.get("nozzle_node") is Node3D and bn != null and float(bn.get_meta("rest_rot_x_deg", 0.0)) < -20.0, "v8 BlenderUSV: kemi_jet binds JetNozzle_Steer & stowed Jet_ReverseBucket (rest_x=%.1f)" % (float(bn.get_meta("rest_rot_x_deg", 0.0)) if bn != null else 0.0))
+		if b_res.get("root") is Node: (b_res["root"] as Node).free()
+
+	# Verify solo toggle hides Carrier_LARS_Cradle & sensor toggles hide DVL/Sonar pods
+	var solo_cfg := USVConfig.create_by_variant("kemi_jet")
+	solo_cfg.carry_rov_enabled = false
+	solo_cfg.has_dvl = false
+	solo_cfg.has_sonar = false
+	var solo_b: Dictionary = DegzKemiModel.build_vessel(solo_cfg)
+	var solo_lars: Node3D = solo_b.get("lars_cradle") as Node3D
+	var solo_dvl: Node3D = solo_b.get("dvl_pod") as Node3D
+	var solo_son: Node3D = solo_b.get("sonar_pod") as Node3D
+	_assert(solo_lars != null and not solo_lars.visible and solo_dvl != null and not solo_dvl.visible and solo_son != null and not solo_son.visible, "v8 BlenderUSV: Solo/sensor toggles hide Carrier_LARS_Cradle, Sensor_DVL_Pod & Sensor_Sonar_Pod cleanly")
+	if solo_b.get("root") is Node: (solo_b["root"] as Node).free()
+
+	# Live physics check: Kemi Jet solo vs loaded speed + RoverController GUIDED autopilot arrival -> LOITER
+	var usv_test := USVVehicle.new()
+	usv_test.config = cfg_j
+	root.add_child(usv_test)
+	await physics_frame
+	usv_test.reset_pose(Vector3(0.0, 0.05, 0.0), 0.0)
+	usv_test.wave_amplitude_m = 0.08
+	usv_test.pilot_control_active = true
+	usv_test.pilot_throttle = 1.0
+	usv_test.pilot_steer = 0.0
+	for _s in range(180):
+		usv_test.wave_time_s += 1.0 / 60.0
+		await physics_frame
+	var jet_solo_spd: float = usv_test.speed_mps
+	var jet_upright: float = usv_test.global_transform.basis.y.y
+	# Now load 13.5 kg ROV and check loaded speed < solo speed
+	usv_test.set_stowed_rov_mass(13.5)
+	for _s in range(180):
+		usv_test.wave_time_s += 1.0 / 60.0
+		await physics_frame
+	var jet_loaded_spd: float = usv_test.speed_mps
+	_assert(jet_upright > 0.85 and jet_solo_spd > 6.5 and jet_loaded_spd < jet_solo_spd - 1.2, "v7 B2 Physics: Kemi Jet upright (up.y=%.2f), fast solo (%.2f m/s) & visibly slower loaded (%.2f m/s)" % [jet_upright, jet_solo_spd, jet_loaded_spd])
+
+	# Paket B4: GUIDED autopilot waypoint arrival -> auto LOITER + manual override -> MANUAL
+	usv_test.set_stowed_rov_mass(0.0)
+	usv_test.reset_pose(Vector3(0.0, 0.05, 0.0), 0.0)
+	usv_test.pilot_throttle = 0.0
+	usv_test.pilot_steer = 0.0
+	usv_test.controller.set_guided_target(Vector3(0.0, 0.0, -14.0))
+	_assert(usv_test.controller.mode == RoverController.Mode.GUIDED and usv_test.controller.guided_active, "v7 B4 Autopilot: RoverController enters Mode.GUIDED (15) with active target")
+	var arrived_loiter: bool = false
+	for _s in range(720):
+		usv_test.wave_time_s += 1.0 / 120.0
+		await physics_frame
+		if usv_test.controller.mode == RoverController.Mode.LOITER and not usv_test.controller.guided_active:
+			arrived_loiter = true
+			break
+	_assert(arrived_loiter and usv_test.global_position.distance_to(Vector3(0.0, 0.05, -14.0)) < 5.0, "v7 B4 Autopilot: Vessel autonomously reaches waypoint and switches to LOITER (dist=%.1fm)" % usv_test.global_position.distance_to(Vector3(0.0, 0.05, -14.0)))
+	# Test manual override while GUIDED
+	usv_test.controller.set_guided_target(Vector3(80.0, 0.0, -80.0))
+	usv_test.pilot_throttle = 0.65
+	await physics_frame
+	await physics_frame
+	_assert(usv_test.controller.mode == RoverController.Mode.MANUAL and not usv_test.controller.guided_active, "v7 B4 Autopilot: Manual pilot input cleanly overrides GUIDED -> MANUAL")
+
+	# Paket C: Hull repair/recharge & USVAudio thunder/weather/buoy splash under Dummy driver
+	usv_test.battery_percent = 45.0
+	usv_test.hull_integrity_pct = 60.0
+	usv_test.recharge_and_repair(1.0)
+	_assert(usv_test.battery_percent > 58.0 and usv_test.hull_integrity_pct > 80.0, "v7 C HarborService: USVVehicle.recharge_and_repair boosts battery (%.1f%%) & hull (%.1f%%)" % [usv_test.battery_percent, usv_test.hull_integrity_pct])
+	usv_test.set_environment_state(0.8, Color(0.4, 0.5, 0.7), 0.9, 0.75)
+	usv_test.trigger_thunder(0.3, 1.0)
+	usv_test.trigger_buoy_splash(0.9)
+	await process_frame
+	var aud_n: Node = usv_test.get_usv_audio()
+	var aud_dbg: Dictionary = aud_n.call("get_audio_debug_state") as Dictionary if (aud_n != null and aud_n.has_method("get_audio_debug_state")) else {}
+	_assert(bool(aud_dbg.get("thunder_pending", false)) or float(aud_dbg.get("thunder_env", 0.0)) > 0.0, "v7 C Audio: Delayed thunder scheduled/active cleanly under Dummy audio driver")
+	_assert(float(aud_dbg.get("buoy_splash_env", 0.0)) > 0.05 and float(aud_dbg.get("rain_01", 0.0)) >= 0.85, "v7 C Audio: Buoy splash & storm rain ambience active without error")
+	usv_test.queue_free()
+	await process_frame
+
+	# ---- PAKET B3 & C-UI: USVTandemHUD Echosounder, Radar Click, Instruments, Harbor Badge & Rain ----
+	var hud_t := USVTandemHUD.new()
+	root.add_child(hud_t)
+	await process_frame
+	hud_t.set_active(true)
+	var wp_received: Array[Vector3] = []
+	hud_t.radar_waypoint_requested.connect(func(p: Vector3): wp_received.append(p))
+	hud_t.update_telemetry({
+		"state": 0,
+		"control_focus": 0,
+		"has_sonar": true,
+		"sonar_enabled": true,
+		"has_dvl": true,
+		"dvl_enabled": true,
+		"dvl_hold_active": true,
+		"vessel_pos": Vector3(10.0, 0.0, -20.0),
+		"vessel_speed_mps": 4.2,
+		"throttle_pct": 75.0,
+		"nozzle_or_rudder_deg": 14.0,
+		"wind_mps": 12.4,
+		"wind_dir_deg": 135.0,
+		"harbor_service_active": true,
+		"rain_intensity": 0.95,
+		"kemi_cam_name": "Kıç Vinç",
+		"echosounder_seabed_y": -18.5,
+		"echosounder_obj_y": -4.2,
+		"echosounder_is_obj": true,
+		"echosounder_obj_label": "MV ANATOLIA KARİNA",
+		"echosounder_ahead_min_depth_m": 3.2,
+	})
+	await process_frame
+	_assert(hud_t.is_echosounder_visible() and hud_t.get_echosounder_sample_count() >= 1, "v7 B3 HUD Sonar: Live Echosounder panel visible & buffers bathymetry samples (%d)" % hud_t.get_echosounder_sample_count())
+	_assert(hud_t.is_harbor_service_visible(), "v7 C HUD Harbor: Harbor service dock badge activates when harbor_service_active=true")
+	_assert(hud_t.is_rain_overlay_active(), "v7 C HUD Rain: Storm raindrop lens overlay activates at rain_intensity=0.95 in USV focus")
+	hud_t.simulate_radar_click_world(Vector3(145.0, 0.0, -210.0))
+	_assert(wp_received.size() == 1 and wp_received[0].distance_to(Vector3(145.0, 0.0, -210.0)) < 1.5, "v7 B4 HUD Radar: Radar click converts screen->world & emits radar_waypoint_requested accurately")
+	# Switching to ROV focus hides USV rain overlay & Echosounder
+	hud_t.update_telemetry({"control_focus": 1, "has_sonar": true, "sonar_enabled": true, "rain_intensity": 1.0, "harbor_service_active": false})
+	await process_frame
+	_assert(not hud_t.is_echosounder_visible() and not hud_t.is_rain_overlay_active() and not hud_t.is_harbor_service_visible(), "v7 B3+C HUD Focus: ROV focus cleanly hides USV Echosounder, rain droplets, and harbor badge")
+	hud_t.queue_free()
+	await process_frame
+
+	# ---- PAKET B1: Hangar Workshop Live 3D USV Turntable Preview ----
+	var ws_scene: PackedScene = load("res://scenes/workshop_scene.tscn") as PackedScene
+	if ws_scene != null:
+		var ws: Node = ws_scene.instantiate()
+		root.add_child(ws)
+		await process_frame
+		await process_frame
+		ws.call("_select_ws_tab", "usv")
+		await process_frame
+		_assert(bool(ws.call("is_usv_preview_active")) and ws.call("get_usv_preview_node") != null, "v7 B1 Workshop: Switching to 'usv' tab activates live 3D USV turntable preview")
+		var gs_w: Node = root.get_node_or_null("GameSession")
+		if gs_w != null and gs_w.has_method("set_usv_selection"):
+			gs_w.call("set_usv_selection", "blueboat", "blue_robotics", true, "loiter")
+		ws.call("_rebuild_usv_preview")
+		await process_frame
+		_assert(str(ws.call("get_usv_preview_variant_id")) == "blueboat", "v7 B1 Workshop: 3D USV preview switches dynamically to BlueBoat")
+		ws.call("_select_ws_tab", "hull")
+		await process_frame
+		var ws_rov: Node3D = ws.get("rov") as Node3D
+		_assert((not bool(ws.call("is_usv_preview_active"))) and ws_rov != null and ws_rov.visible and ws_rov.scale.is_equal_approx(Vector3.ONE), "v7 B1 Workshop: Returning to ROV tab hides USV preview & restores ROV intact on workbench")
+		ws.queue_free()
+		await process_frame
+
+	# ---- PAKET C: GameSession Slalom Record Persistence ----
+	var gs_p: Node = root.get_node_or_null("GameSession")
+	if gs_p != null and gs_p.has_method("set_usv_slalom_records"):
+		var tmp_pref: String = "user://v7_slalom_test_prefs.json"
+		gs_p.call("set_usv_slalom_records", {"kemi_jet": 36.4, "blueboat": 72.1}, tmp_pref)
+		var rec_back: Dictionary = gs_p.call("get_usv_slalom_records") as Dictionary
+		_assert(is_equal_approx(float(rec_back.get("kemi_jet", 0.0)), 36.4) and is_equal_approx(float(rec_back.get("blueboat", 0.0)), 72.1), "v7 C Persistence: GameSession saves & returns per-vessel slalom best records")
+		if FileAccess.file_exists(tmp_pref):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(tmp_pref))
+
+	# ---- END-TO-END MAINAPP OPEN-OCEAN INTEGRATION SMOKE TEST ----
+	var packed_m: PackedScene = load("res://scenes/main.tscn") as PackedScene
+	var main_usv: MainApp = packed_m.instantiate() as MainApp if packed_m != null else null
+	var gs_m: Node = root.get_node_or_null("GameSession")
+	if gs_m != null:
+		gs_m.call("set_selected_site", "acik_deniz_kemi")
+		gs_m.call("set_usv_selection", "kemi_utras", "degz_orange", true, "loiter")
+		gs_m.call("set_usv_options", true, true, true)
+	_assert(main_usv != null, "v7 E2E MainApp: main.tscn instantiates cleanly")
+	if main_usv != null:
+		root.add_child(main_usv)
+		await process_frame
+		await process_frame
+		main_usv.set("_dive_session_started", false)
+		main_usv.call("_on_dive_site_selected", "acik_deniz_kemi")
+		for _f in range(14):
+			await physics_frame
+			await process_frame
+		var ms: Node = main_usv.get("mothership")
+		var th: Node = main_usv.get("tandem_hud")
+		_assert(ms != null and th != null, "v7 E2E MainApp: Open-ocean site initializes MothershipCoordinator & USVTandemHUD")
+		if ms != null and th != null:
+			# Cycle through all 4 cameras including WINCH_DECK ("Kıç Vinç")
+			var seen_winch_cam: bool = false
+			for _c in range(5):
+				ms.call("cycle_kemi_camera")
+				if str(ms.call("get_kemi_cam_name")) == "Kıç Vinç":
+					seen_winch_cam = true
+					var wc: Camera3D = ms.call("get_active_kemi_camera") as Camera3D
+					_assert(wc != null, "v7 C E2E WinchCam: WINCH_DECK mode activates valid stern winch Camera3D")
+					break
+			_assert(seen_winch_cam, "v7 C E2E WinchCam: Camera cycle reaches 4th 'Kıç Vinç' view")
+			# Trigger radar waypoint -> verify mothership switches to GUIDED
+			th.call("simulate_radar_click_world", Vector3(45.0, 0.0, -60.0))
+			await process_frame
+			var ms_kemi: Node = ms.get("kemi")
+			var ms_ctrl = ms_kemi.get("controller") if ms_kemi != null else null
+			_assert(ms_ctrl != null and int(ms_ctrl.get("mode")) == RoverController.Mode.GUIDED, "v7 B4 E2E Autopilot: Radar waypoint click wires main.gd -> Mothership GUIDED autopilot")
+			# Verify Echosounder receives live samples from main.gd loop
+			_assert(int(th.call("get_echosounder_sample_count")) >= 1, "v7 B3 E2E Sonar: main.gd feeds live bathymetry samples into USVTandemHUD Echosounder")
+		main_usv.queue_free()
+		await process_frame
+
+
+func _test_v9_blender_open_ocean_assets() -> void:
+	print("--- v9.0 Blender 5.3 Open-Ocean World Assets Verification ---")
+
+	# 1) Verify all 20 Open-Ocean GLB files exist and instantiate cleanly with real mesh geometry
+	_assert(OOAssetLoaderRef.ALL_ASSET_KEYS.size() == 20, "v9 BlenderOO: Asset registry defines all 20 Open-Ocean GLB keys")
+	var valid_glbs: int = 0
+	for akey in OOAssetLoaderRef.ALL_ASSET_KEYS:
+		if OOAssetLoaderRef.has_glb(akey):
+			var inst: Node3D = OOAssetLoaderRef.instantiate_glb(akey)
+			if inst != null:
+				var has_mesh: bool = false
+				var st: Array[Node] = [inst]
+				while not st.is_empty():
+					var cur: Node = st.pop_back()
+					if cur is MeshInstance3D and (cur as MeshInstance3D).mesh != null:
+						has_mesh = true
+						break
+					for ch in cur.get_children():
+						st.append(ch)
+				if has_mesh:
+					valid_glbs += 1
+				inst.free()
+	_assert(valid_glbs == 20, "v9 BlenderOO: All 20/20 Open-Ocean Blender GLBs exist and instantiate with meshes (got %d/20)" % valid_glbs)
+
+	# 2) Live acik_deniz_kemi world check: verify all 18 landmark GLBs + 2 salvage relic GLBs load & bind
+	var world_oo := UnderwaterWorld.new()
+	root.add_child(world_oo)
+	await process_frame
+	world_oo.load_dive_site("acik_deniz_kemi")
+	await physics_frame
+	await process_frame
+
+	var lm: OpenOceanLandmarks = world_oo.open_ocean_landmarks as OpenOceanLandmarks
+	_assert(lm != null, "v9 BlenderOO: OpenOceanLandmarks created on acik_deniz_kemi")
+	if lm != null:
+		var loaded_keys: PackedStringArray = lm.get_loaded_blender_asset_keys()
+		var expected_lm_keys: PackedStringArray = PackedStringArray([
+			"ana_liman", "mv_anatolia", "patrol_boat",
+			"moored_fishing", "moored_sar_rib", "moored_tug",
+			"ss_marmara_wreck", "wreck_buoy",
+			"race_buoy_port", "race_buoy_stbd", "slalom_pylon", "service_buoy",
+			"lighthouse", "island_main", "island_north", "island_west",
+			"stack_east", "stack_north",
+		])
+		var missing_lm: Array[String] = []
+		for ek in expected_lm_keys:
+			if not loaded_keys.has(ek):
+				missing_lm.append(ek)
+		_assert(missing_lm.is_empty(), "v9 BlenderOO: Live OpenOceanLandmarks loads all 18/18 Blender landmark GLBs (missing=%s)" % str(missing_lm))
+
+		# Verify named animated pivots & night-aware lights bound directly to Blender GLBs
+		var f_radar: Node3D = lm.get("_freighter_radar_bar") as Node3D
+		var p_beacon: Node3D = lm.get("_patrol_beacon_pivot") as Node3D
+		var lh_piv: Node3D = lm.get("_lighthouse_pivot") as Node3D
+		var win_mats: Array = lm.get("_window_mats") as Array
+		var lamp_lights: Array = lm.get("_harbor_lamp_lights") as Array
+		var srv_mat: Material = lm.get("_service_beacon_mat") as Material
+		_assert(f_radar != null and p_beacon != null and lh_piv != null, "v9 BlenderOO: Animated pivots bound (RadarBar, PatrolBeaconPivot, LighthousePivot)")
+		_assert(win_mats.size() >= 25 and lamp_lights.size() >= 8 and srv_mat != null, "v9 BlenderOO: Night windows (%d), harbor lamps (%d) & service beacon bound to GLB nodes" % [win_mats.size(), lamp_lights.size()])
+
+		# Verify lighthouse seated on exact oo_island_main flat summit pad (y = 20.20 m)
+		var lh_pos: Vector3 = lm.get_landmark_pos("lighthouse")
+		_assert(is_equal_approx(lh_pos.y, 20.20), "v9 BlenderOO: Lighthouse seated at exact Fener Adası flat summit pad y=20.20m (got %.2fm)" % lh_pos.y)
+
+		# Step animation & night modulation cleanly
+		lm.set_night_factor(0.92, 0.35)
+		lm.step(0.10, 4.2, 0.25, Vector3.ZERO)
+		_assert(absf(f_radar.rotation.y) > 0.1 and absf(p_beacon.rotation.y) > 0.1 and absf(lh_piv.rotation.y) > 0.1, "v9 BlenderOO: Live step rotates Blender RadarBar, PatrolBeaconPivot & LighthousePivot")
+
+		# Physics corridor clearance raycasts: SS Marmara center corridor & MV Anatolia keel clearance
+		var space: PhysicsDirectSpaceState3D = world_oo.get_world_3d().direct_space_state
+		var wreck_nd: Node3D = lm.get("_wreck_node") as Node3D
+		if space != null and wreck_nd != null:
+			var w_bow: Vector3 = wreck_nd.global_transform * Vector3(0.0, 2.2, -10.5)
+			var w_stern: Vector3 = wreck_nd.global_transform * Vector3(0.0, 2.2, 10.5)
+			var rq_w := PhysicsRayQueryParameters3D.create(w_bow, w_stern)
+			var hit_w: Dictionary = space.intersect_ray(rq_w)
+			_assert(hit_w.is_empty(), "v9 BlenderOO Physics: SS Marmara 22 m center cargo corridor is 100%% unobstructed (hit=%s)" % str(hit_w.get("collider", "")))
+
+		var ship_nd: Node3D = lm.get("_freighter_node") as Node3D
+		if space != null and ship_nd != null:
+			var k_fwd: Vector3 = ship_nd.global_transform * Vector3(0.0, -4.4, -12.0)
+			var k_aft: Vector3 = ship_nd.global_transform * Vector3(0.0, -4.4, 12.0)
+			var rq_k := PhysicsRayQueryParameters3D.create(k_fwd, k_aft)
+			var hit_k: Dictionary = space.intersect_ray(rq_k)
+			_assert(hit_k.is_empty(), "v9 BlenderOO Physics: MV Anatolia underwater clearance beneath -3.8 m keel is 100%% unobstructed (hit=%s)" % str(hit_k.get("collider", "")))
+
+	# 3) Verify salvage_chest & salvage_vault Blender GLBs loaded on SS Marmara interior relics
+	var mdir: Node3D = world_oo.open_ocean_missions
+	var chest_ok: bool = false
+	var vault_ok: bool = false
+	if mdir != null:
+		var st_m: Array[Node] = [mdir]
+		while not st_m.is_empty():
+			var n_m: Node = st_m.pop_back()
+			if n_m.has_meta("oo_blender_asset"):
+				var ak: String = str(n_m.get_meta("oo_blender_asset"))
+				if ak == "salvage_chest":
+					chest_ok = true
+				elif ak == "salvage_vault":
+					vault_ok = true
+			for ch_m in n_m.get_children():
+				st_m.append(ch_m)
+	_assert(chest_ok and vault_ok, "v9 BlenderOO Missions: SS Marmara wreck relics load oo_salvage_chest.glb & oo_salvage_vault.glb (chest=%s, vault=%s)" % [str(chest_ok), str(vault_ok)])
+
+	if lm != null:
+		lm.clear_all()
+	if mdir != null and mdir.has_method("clear_all"):
+		mdir.call("clear_all")
+	lm = null
+	mdir = null
+	world_oo.queue_free()
+	await process_frame
+	await process_frame
+
+
+func _test_v10_merged_catalog_fleet_sites_and_hangar() -> void:
+	print("--- v10.0 Merged Platform Suite (Catalog v2, 9 ROVs, 12 Sites, 7-Tab HangarConsole, Cable v2) ---")
+
+	# 1) Motor Catalog v2 values + preserved M200 preset
+	var mitras: Dictionary = ROVConfig.THRUSTER_LIBRARY.get("MITRAS", {})
+	var utras: Dictionary = ROVConfig.THRUSTER_LIBRARY.get("UTRAS", {})
+	var m100: Dictionary = ROVConfig.THRUSTER_LIBRARY.get("M100", {})
+	_assert(is_equal_approx(float(mitras.get("fwd_kgf", 0.0)), 3.00) and is_equal_approx(float(mitras.get("rev_kgf", 0.0)), 2.32) and is_equal_approx(float(mitras.get("max_a", 0.0)), 16.0), "v10 Catalog v2: MITRAS = 3.00 / 2.32 kgf, 16 A")
+	_assert(is_equal_approx(float(utras.get("fwd_kgf", 0.0)), 11.00) and is_equal_approx(float(utras.get("rev_kgf", 0.0)), 8.64) and is_equal_approx(float(utras.get("max_a", 0.0)), 36.0), "v10 Catalog v2: UTRAS = 11.00 / 8.64 kgf, 36 A")
+	_assert(is_equal_approx(float(m100.get("fwd_kgf", 0.0)), 2.35) and is_equal_approx(float(m100.get("rev_kgf", 0.0)), 1.85) and is_equal_approx(float(m100.get("max_a", 0.0)), 12.0), "v10 Catalog v2: M100 = 2.35 / 1.85 kgf, 12 A")
+	_assert(ROVConfig.THRUSTER_LIBRARY.has("T200") and ROVConfig.THRUSTER_LIBRARY.has("T500") and ROVConfig.THRUSTER_LIBRARY.has("M200"), "v10 Catalog v2: Preserves T200, T500 & M200 presets")
+
+	# 2) All 9 built-in ROVs + AKIN-6 Sprint quad-UTRAS + ATLAS-8 400m crush depth
+	var all_rovs: Array[String] = ["bluerov2_std", "bluerov2_heavy", "torpedo_hybrid", "goliath_catamaran", "micro_observer", "piko4", "marti6", "akin6", "atlas8"]
+	for vid in all_rovs:
+		var rc := ROVConfig.create_by_variant(vid)
+		var b_rov := ROVAssetLoader.build_builtin_rov(rc)
+		_assert(b_rov.get("node") != null and rc.thrusters.size() >= 4, "v10 Fleet: %s builds cleanly (%d thrusters)" % [vid, rc.thrusters.size()])
+		if b_rov.get("node") is Node:
+			(b_rov["node"] as Node).free()
+	var akin_cfg := ROVConfig.create_by_variant("akin6")
+	var akin_utras: int = 0
+	var akin_mitras: int = 0
+	for t in akin_cfg.thrusters:
+		var tp: String = str(t.get("model", ""))
+		if tp == "UTRAS":
+			akin_utras += 1
+		elif tp == "MITRAS":
+			akin_mitras += 1
+	_assert(akin_utras == 4 and akin_mitras == 2, "v10 Fleet: AKIN-6 Sprint has 4x UTRAS + 2x MITRAS (got %d/%d)" % [akin_utras, akin_mitras])
+	var atlas_cfg := ROVConfig.create_by_variant("atlas8")
+	_assert(atlas_cfg.crush_depth_m >= 399.0 and atlas_cfg.thrusters.size() == 8, "v10 Fleet: ATLAS-8 has 8x UTRAS & 400m pressure hull (%.0fm)" % atlas_cfg.crush_depth_m)
+
+	# 3) All 12 dive sites (indices 0..10 friend + index 11 acik_deniz_kemi)
+	_assert(UnderwaterWorld.DIVE_SITES.size() == 12, "v10 World: All 12 dive sites registered (got %d)" % UnderwaterWorld.DIVE_SITES.size())
+	_assert(str(UnderwaterWorld.DIVE_SITES[4]["id"]) == "fener_burnu" and str(UnderwaterWorld.DIVE_SITES[11]["id"]) == "acik_deniz_kemi", "v10 World: Expedition sites at 4..10 & acik_deniz_kemi at index 11")
+
+	# 4) 4-cable TetherSim presets incl. Aramid Pro 6000 N
+	var t_sim := TetherSim.new()
+	_assert(TetherSim.CABLES.size() == 4 and float((TetherSim.CABLES["aramid"] as Array)[1]) >= 5999.0, "v10 Tether: 4 cable presets incl. Aramid Pro 6000 N break load")
+	t_sim.free()
+
+	# 5) HangarConsole 7-tab integration (incl. YERLEŞİM [5] and SU ÜSTÜ [6])
+	var ws_pk := load("res://scenes/workshop_scene.tscn") as PackedScene
+	if ws_pk != null:
+		var ws_n := ws_pk.instantiate() as Node3D
+		root.add_child(ws_n)
+		await process_frame
+		await process_frame
+		var con: Node = ws_n.get("console")
+		var tabs_arr: Array = con.get("tabs") as Array if con != null else []
+		var pages_arr: Array = con.get("pages") as Array if con != null else []
+		_assert(tabs_arr.size() == 7 and pages_arr.size() == 7, "v10 HangarConsole: Exposes all 7 workshop tabs including YERLEŞİM & SU ÜSTÜ (%d/%d)" % [tabs_arr.size(), pages_arr.size()])
+		con.call("show_page", 5)
+		await process_frame
+		_assert(con.get("editor") != null and bool(con.get("editor").get("enabled")), "v10 HangarConsole: Tab 5 (YERLEŞİM) activates 6-face MountEditor")
+		con.call("show_page", 6)
+		await process_frame
+		_assert(bool(ws_n.call("is_usv_preview_active")) and not bool(con.get("editor").get("enabled")), "v10 HangarConsole: Tab 6 (SU ÜSTÜ) activates live 3D USV turntable & closes MountEditor")
+		con.call("show_page", 0)
+		await process_frame
+		_assert(not bool(ws_n.call("is_usv_preview_active")), "v10 HangarConsole: Switching back to Tab 0 (GÖVDE) restores ROV bench view")
+		ws_n.queue_free()
 		await process_frame

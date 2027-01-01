@@ -9,6 +9,11 @@ signal closed()
 signal auto_balance_requested()
 signal open_workshop_balance_requested()
 
+var _workshop_button: Button
+
+func set_dive_locked(locked: bool):
+	_workshop_button.visible = not locked
+
 const STEPS: Array[Dictionary] = [
 	{
 		"title": "Adım 1 / 5 — Yüzdürme Dengesi (Batma vs. Yüzme)",
@@ -81,6 +86,7 @@ func _ready() -> void:
 	visible = false
 	_build_ui()
 	_refresh_step()
+	CockpitTheme.disable_focus_tree(self)
 
 
 func open_tutorial(start_step: int = 0) -> void:
@@ -123,6 +129,7 @@ func _refresh_step() -> void:
 	_btn_next.text = "Bitir ve Kapat ✔" if _step_idx == STEPS.size() - 1 else "Sonraki Adım ▶"
 	if _diagram_ctrl != null:
 		_diagram_ctrl.queue_redraw()
+	CockpitTheme.disable_focus_tree(self)
 
 
 func _build_ui() -> void:
@@ -229,7 +236,8 @@ func _build_ui() -> void:
 	)
 	nav.add_child(btn_auto)
 
-	var btn_ws := Button.new()
+	_workshop_button = Button.new()
+	var btn_ws := _workshop_button
 	btn_ws.text = "📐  3B Denge Atölyesi"
 	btn_ws.custom_minimum_size = Vector2(150, 34)
 	CockpitTheme.style_action_button(btn_ws, "charcoal")
@@ -387,14 +395,14 @@ static func draw_live_balance_gauge(c: Control, cfg: ROVConfig) -> void:
 		return
 	var sz: Vector2 = c.size
 	var fnt: Font = ThemeDB.fallback_font
-	var sol: Dictionary = cfg.last_assembly_solution
-	if sol.is_empty():
-		sol = HydrostaticAssemblySolver.solve(cfg)
+	var sol: Dictionary = HydrostaticAssemblySolver.solve(cfg)
 
 	var net_b: float = float(sol.get("net_buoyancy_kgf", 0.0))
 	var pitch_deg: float = float(sol.get("static_pitch_deg", 0.0))
 	var roll_deg: float = float(sol.get("static_roll_deg", 0.0))
-	var bg_cm: float = float(sol.get("bg_y_m", 0.025)) * 100.0
+	var bg_cm: float = float(sol.get("bg_y_m", 0.0)) * 100.0
+	var cob_v: Vector3 = sol.get("cob_offset", Vector3.ZERO) as Vector3
+	var cog_v: Vector3 = sol.get("cog_offset", Vector3.ZERO) as Vector3
 	var is_ok: bool = (absf(net_b - 0.16) <= 0.24 and absf(pitch_deg) <= 2.5 and absf(roll_deg) <= 2.0 and bg_cm >= 2.0)
 
 	# Background clean plot surface
@@ -406,11 +414,20 @@ static func draw_live_balance_gauge(c: Control, cfg: ROVConfig) -> void:
 	c.draw_line(Vector2(14, cy), Vector2(sz.x * 0.68, cy), Color(0.46, 0.50, 0.56, 0.9), 1.0)
 	var clamped_p: float = clampf(pitch_deg, -28.0, 28.0)
 	var has_gr: bool = cfg.get_gripper_type() != "none"
-	_draw_rov_side(c, Vector2(left_cx, cy), deg_to_rad(clamped_p), 0.72, has_gr, not cfg.ballast_weights.is_empty())
+	var center_pt := Vector2(left_cx, cy)
+	_draw_rov_side(c, center_pt, deg_to_rad(clamped_p), 0.72, has_gr, not cfg.ballast_weights.is_empty())
 
-	# CoB & CoG live indicators
-	c.draw_circle(Vector2(left_cx, cy - 16.0), 4.2, CockpitTheme.GREEN_BRIGHT)
-	c.draw_circle(Vector2(left_cx, cy + 12.0), 4.2, CockpitTheme.RED_BRIGHT)
+	# CoB & CoG live indicators projected from HydrostaticAssemblySolver.solve()
+	var px_per_m: float = 360.0
+	var p_rad: float = deg_to_rad(clamped_p)
+	var ca: float = cos(p_rad)
+	var sa: float = sin(p_rad)
+	var cob_local := Vector2(clampf(cob_v.z * px_per_m, -36.0, 36.0), clampf(-cob_v.y * px_per_m, -28.0, 28.0))
+	var cog_local := Vector2(clampf(cog_v.z * px_per_m, -36.0, 36.0), clampf(-cog_v.y * px_per_m, -28.0, 28.0))
+	var cob_pt := center_pt + Vector2(cob_local.x * ca - cob_local.y * sa, cob_local.x * sa + cob_local.y * ca)
+	var cog_pt := center_pt + Vector2(cog_local.x * ca - cog_local.y * sa, cog_local.x * sa + cog_local.y * ca)
+	c.draw_circle(cob_pt, 4.2, CockpitTheme.GREEN_BRIGHT)
+	c.draw_circle(cog_pt, 4.2, CockpitTheme.RED_BRIGHT)
 
 	# Status badge & numbers
 	var st_col := CockpitTheme.GREEN_BRIGHT if is_ok else CockpitTheme.RED_BRIGHT

@@ -15,6 +15,8 @@ var _axis_scale: PackedFloat64Array = PackedFloat64Array()
 var _char_arm: float = 0.25
 var _failed_mask: Array[bool] = []
 var use_custom_ardusub_matrix: bool = false
+var akin_steering: bool = false
+var _akin_reverse_ratio := 1.0
 var _custom_matrix: Array = []
 var _custom_pin_to_row: PackedInt32Array = PackedInt32Array()
 var _custom_eff_sign: PackedFloat64Array = PackedFloat64Array()
@@ -22,6 +24,7 @@ var _custom_eff_sign: PackedFloat64Array = PackedFloat64Array()
 
 func rebuild(config: ROVConfig) -> void:
 	_thruster_count = config.thrusters.size()
+	akin_steering = false
 	_w_rows.clear()
 	_pinv.clear()
 	_failed_mask.clear()
@@ -84,6 +87,11 @@ func rebuild(config: ROVConfig) -> void:
 		active_mask.append(not _failed_mask[j])
 
 	_pinv = _compute_pinv(active_mask)
+	# Revert to general allocation for edited layouts or custom firmware.
+	akin_steering = config.akin_quad and config.variant_id == "akin6" and not use_custom_ardusub_matrix and _is_akin_layout(config)
+	if akin_steering:
+		var main := config.thrusters[0]
+		_akin_reverse_ratio = clampf(float(main.get("max_thrust_rev_kgf", 8.64)) / maxf(0.01, float(main.get("max_thrust_fwd_kgf", 11.0))), 0.0, 1.0)
 
 	# Zero rotational columns with parasitic translation coupling or insufficient authority
 	for k in [3, 4, 5]:
@@ -112,6 +120,48 @@ func rebuild(config: ROVConfig) -> void:
 				_pinv[j][k] /= max_col
 		else:
 			_axis_scale[k] = 0.0
+
+
+func _is_akin_layout(config: ROVConfig) -> bool:
+	if _thruster_count != 6:
+		return false
+	for j in 6:
+		var dir := ROVConfig.get_thruster_force_dir_local(config.thrusters[j])
+		var pos := ROVConfig.get_thruster_pos_local(config.thrusters[j])
+		if j < 4:
+			if dir.dot(Vector3.FORWARD) < 0.999 or pos.z < 0.25:
+				return false
+			if (pos.x if j % 2 == 0 else -pos.x) < 0.07 or (pos.y if j < 2 else -pos.y) < 0.04:
+				return false
+		elif pos.z >= 0.0 or dir.dot(Vector3.RIGHT if j == 4 else Vector3.UP) < 0.999:
+			return false
+	return true
+
+
+func _allocate_akin(surge: float, sway: float, heave: float, pitch: float, yaw: float) -> PackedFloat32Array:
+	# The bow steers into the turn. Differential thrust assists it and counters
+	# the pitching moment of the vertical jet. Keep room for both at full speed.
+	var steer := 0.20 * yaw + 0.12 * sway
+	var trim := 0.32 * pitch - lerpf(0.225, 0.06, absf(surge)) * heave
+	var headroom := maxf(0.0, 1.0 - absf(trim) - absf(steer))
+	var drive := clampf(surge, -headroom, headroom)
+	var scale := maxf(1.0, absf(trim) + absf(steer))
+	var out := PackedFloat32Array([
+		(drive - trim - steer) / scale, (drive - trim + steer) / scale,
+		(drive + trim - steer) / scale, (drive + trim + steer) / scale,
+		clampf(yaw * 1.12 + sway, -1.0, 1.0), clampf(heave, -1.0, 1.0),
+	])
+	# Opposed motors would creep forward while diving at rest because reverse
+	# thrust is weaker. Invert the rotor curve on the forward side of each pair.
+	var balance := 1.0 - smoothstep(0.0, 0.25, absf(surge))
+	if balance > 0.0:
+		for i in 4:
+			var u := out[i]
+			if u > 0.0:
+				var load := (0.32 * u + 0.68 * u * u) * _akin_reverse_ratio
+				var matched := (sqrt(0.32 * 0.32 + 2.72 * load) - 0.32) / 1.36
+				out[i] = lerpf(u, matched, balance)
+	return out
 
 
 func has_axis_authority(axis_idx: int) -> bool:
@@ -194,6 +244,9 @@ func allocate_6dof(
 	if _thruster_count == 0 or _pinv.is_empty():
 		return out
 
+	if akin_steering and not _failed_mask.has(true):
+		return _allocate_akin(surge, sway, heave, pitch, yaw)
+
 	# Exact ArduSub Firmware Matrix Execution Mode (reproduces real firmware behavior & bugs faithfully!)
 	if use_custom_ardusub_matrix and not _custom_matrix.is_empty():
 		var stick := [roll, pitch, yaw, heave, surge, sway]
@@ -219,69 +272,60 @@ func allocate_6dof(
 			out[j] = clampf(float(raw_u[j] / max_abs), -1.0, 1.0)
 		return out
 
-	var desired_trans := [sway, heave, -surge, 0.0, 0.0, 0.0]
-	var desired_rot := [0.0, 0.0, 0.0, pitch, -yaw, -roll]
+	var desired_horiz := [sway, 0.0, -surge, 0.0, 0.0, 0.0]
+	var desired_vert := [0.0, heave, 0.0, 0.0, 0.0, 0.0]
+	var desired_rp := [0.0, 0.0, 0.0, pitch, 0.0, -roll]
+	var desired_yaw := [0.0, 0.0, 0.0, 0.0, -yaw, 0.0]
 
-	var u_rot := PackedFloat64Array()
-	var u_trans := PackedFloat64Array()
-	u_rot.resize(_thruster_count)
-	u_trans.resize(_thruster_count)
+	var u_rp := PackedFloat64Array()
+	var u_yaw := PackedFloat64Array()
+	var u_vert := PackedFloat64Array()
+	var u_horiz := PackedFloat64Array()
+	var u_tot := PackedFloat64Array()
+	u_rp.resize(_thruster_count)
+	u_yaw.resize(_thruster_count)
+	u_vert.resize(_thruster_count)
+	u_horiz.resize(_thruster_count)
+	u_tot.resize(_thruster_count)
 
-	var max_rot: float = 1.0
+	var max_rp: float = 1.0
 	for j in range(_thruster_count):
 		if _failed_mask[j]:
-			u_rot[j] = 0.0
-			u_trans[j] = 0.0
+			u_rp[j] = 0.0
+			u_yaw[j] = 0.0
+			u_vert[j] = 0.0
+			u_horiz[j] = 0.0
+			u_tot[j] = 0.0
 			continue
-		var vr: float = 0.0
-		var vt: float = 0.0
+		var vrp: float = 0.0
+		var vy: float = 0.0
+		var vv: float = 0.0
+		var vh: float = 0.0
 		var prow: PackedFloat64Array = _pinv[j]
 		for k in range(6):
-			vr += prow[k] * float(desired_rot[k])
-			vt += prow[k] * float(desired_trans[k])
-		u_rot[j] = vr
-		u_trans[j] = vt
-		max_rot = maxf(max_rot, absf(vr))
+			vrp += prow[k] * float(desired_rp[k])
+			vy += prow[k] * float(desired_yaw[k])
+			vv += prow[k] * float(desired_vert[k])
+			vh += prow[k] * float(desired_horiz[k])
+		u_rp[j] = vrp
+		u_yaw[j] = vy
+		u_vert[j] = vv
+		u_horiz[j] = vh
+		u_tot[j] = vrp + vy + vv + vh
+		max_rp = maxf(max_rp, absf(vrp))
 
-	if max_rot > 1.0:
-		for j in range(_thruster_count):
-			u_rot[j] /= max_rot
-
-	var max_abs_rot: float = 0.0
-	for j in range(_thruster_count):
-		max_abs_rot = maxf(max_abs_rot, absf(u_rot[j]))
-
-	var u_tot := PackedFloat64Array()
-	u_tot.resize(_thruster_count)
 	var any_sat: bool = false
-	var max_total: float = 1.0
 	for j in range(_thruster_count):
-		var c: float = u_rot[j] + u_trans[j]
-		u_tot[j] = c
-		if absf(c) > 1.001:
+		if absf(u_tot[j]) > 1.001:
 			any_sat = true
-		max_total = maxf(max_total, absf(c))
 
-	# Attitude-Prioritized Headroom Saturation:
-	# When attitude trim (e.g. STABILIZE holding heavy front arm) occupies vertical thrusters,
-	# reserve u_rot headroom first and scale u_trans to fit the remaining [1.0 - |u_rot|] envelope!
-	if any_sat and max_abs_rot > 0.05:
-		var trans_scale: float = 1.0
+	if not any_sat:
 		for j in range(_thruster_count):
-			if _failed_mask[j]:
-				continue
-			var ur: float = u_rot[j]
-			var ut: float = u_trans[j]
-			if absf(ur + ut) > 1.0 and absf(ut) > 1e-4:
-				var lim: float = 1.0 - ur if ut > 0.0 else -1.0 - ur
-				var s_j: float = clampf(lim / ut, 0.0, 1.0)
-				trans_scale = minf(trans_scale, s_j)
-		for j in range(_thruster_count):
-			out[j] = 0.0 if _failed_mask[j] else clampf(float(u_rot[j] + u_trans[j] * trans_scale), -1.0, 1.0)
+			out[j] = 0.0 if _failed_mask[j] else clampf(float(u_tot[j]), -1.0, 1.0)
 		return out
 
-	# Redistributed Pseudo-Inverse pass when pure translation or combined axes saturate
-	if any_sat and _thruster_count >= 5:
+	# 1) Redistributed Pseudo-Inverse (RPI) pass runs FIRST whenever any motor saturates (>= 5 thrusters)
+	if _thruster_count >= 5:
 		var locked := PackedByteArray()
 		locked.resize(_thruster_count)
 		locked.fill(0)
@@ -289,7 +333,6 @@ func allocate_6dof(
 		u_rpi.resize(_thruster_count)
 		u_rpi.fill(0.0)
 
-		# Target wrench achieved by the ideal linear sum
 		var w_target := PackedFloat64Array()
 		w_target.resize(6)
 		for r in range(6):
@@ -303,7 +346,7 @@ func allocate_6dof(
 			active_mask.append(not _failed_mask[j])
 
 		var converged: bool = false
-		for _iter in range(2):
+		for _iter in range(3):
 			var w_rem := PackedFloat64Array()
 			w_rem.resize(6)
 			for r in range(6):
@@ -337,13 +380,42 @@ func allocate_6dof(
 				out[j] = 0.0 if _failed_mask[j] else clampf(float(u_rpi[j]), -1.0, 1.0)
 			return out
 
-	# Clean proportional desaturation fallback
+	# 2) Decoupled Prioritized Headroom Scaling (Roll/Pitch -> Yaw -> Heave -> Surge/Sway)
+	#    Vertical saturation NEVER throttles decoupled horizontal thrusters!
+	if max_rp > 1.0:
+		for j in range(_thruster_count):
+			u_rp[j] /= max_rp
+
+	var u_acc := PackedFloat64Array()
+	u_acc.resize(_thruster_count)
 	for j in range(_thruster_count):
-		if _failed_mask[j]:
-			out[j] = 0.0
-		else:
-			out[j] = clampf(float(u_tot[j] / max_total), -1.0, 1.0)
+		u_acc[j] = u_rp[j]
+
+	var s_yaw: float = _compute_headroom_scale(u_acc, u_yaw, _failed_mask)
+	for j in range(_thruster_count):
+		u_acc[j] += u_yaw[j] * s_yaw
+
+	var s_vert: float = _compute_headroom_scale(u_acc, u_vert, _failed_mask)
+	for j in range(_thruster_count):
+		u_acc[j] += u_vert[j] * s_vert
+
+	var s_horiz: float = _compute_headroom_scale(u_acc, u_horiz, _failed_mask)
+	for j in range(_thruster_count):
+		out[j] = 0.0 if _failed_mask[j] else clampf(float(u_acc[j] + u_horiz[j] * s_horiz), -1.0, 1.0)
 	return out
+
+
+static func _compute_headroom_scale(u_base: PackedFloat64Array, u_add: PackedFloat64Array, failed_mask: Array[bool]) -> float:
+	var scale: float = 1.0
+	for j in range(u_base.size()):
+		if failed_mask[j]:
+			continue
+		var ub: float = u_base[j]
+		var ua: float = u_add[j]
+		if absf(ua) > 1e-4 and absf(ub + ua) > 1.0:
+			var lim: float = (1.0 - ub) if ua > 0.0 else (-1.0 - ub)
+			scale = minf(scale, clampf(lim / ua, 0.0, 1.0))
+	return scale
 
 
 static func compute_authority_report(config: ROVConfig) -> Dictionary:
@@ -387,19 +459,63 @@ static func compute_authority_report(config: ROVConfig) -> Dictionary:
 		max_ty += maxf(absf(tau_fwd.y), absf(tau_rev.y))
 		max_tz += maxf(absf(tau_fwd.z), absf(tau_rev.z))
 
-	# Estimate actuated DoF rank & controllability score
-	var rank: int = 0
+	# True numerical rank of 6 x N wrench matrix via partial-pivoted Gaussian elimination (tol = 1e-4)
+	var axis_names: Array[String] = [
+		"Yana Kayma (Sway)",
+		"Dalış/Çıkış (Heave)",
+		"İleri/Geri (Surge)",
+		"Pitch",
+		"Dönüş (Yaw)",
+		"Roll",
+	]
+	var arm_sum: float = 0.0
+	var arm_cnt: int = 0
+	for t in config.thrusters:
+		if bool(t.get("failed", false)):
+			continue
+		var a: float = (ROVConfig.get_thruster_pos_local(t) - config.cog_offset).length()
+		if a > 0.02:
+			arm_sum += a
+			arm_cnt += 1
+	var c_arm: float = maxf(0.12, arm_sum / float(arm_cnt)) if arm_cnt > 0 else 0.25
+
+	var w_mat: Array[PackedFloat64Array] = []
+	for _r in range(6):
+		var wr := PackedFloat64Array()
+		wr.resize(active_count)
+		wr.fill(0.0)
+		w_mat.append(wr)
+
+	var col_idx: int = 0
+	for t in config.thrusters:
+		if bool(t.get("failed", false)):
+			continue
+		var dir: Vector3 = ROVConfig.get_thruster_force_dir_local(t)
+		var pos: Vector3 = ROVConfig.get_thruster_pos_local(t)
+		var tau: Vector3 = (pos - config.cog_offset).cross(dir) / c_arm
+		w_mat[0][col_idx] = dir.x
+		w_mat[1][col_idx] = dir.y
+		w_mat[2][col_idx] = dir.z
+		w_mat[3][col_idx] = tau.x
+		w_mat[4][col_idx] = tau.y
+		w_mat[5][col_idx] = tau.z
+		col_idx += 1
+
+	var rank: int = _compute_matrix_rank_6xn(w_mat, active_count, 1e-4)
+	rank = mini(rank, mini(6, active_count))
+
 	var unactuated: PackedStringArray = []
-	if max_fz_pos >= 1.0: rank += 1
-	else: unactuated.append("İleri/Geri (Surge)")
-	if minf(max_fx_pos, max_fx_neg) >= 1.0: rank += 1
-	else: unactuated.append("Yana Kayma (Sway)")
-	if max_fy_pos >= 1.0: rank += 1
-	else: unactuated.append("Dalış/Çıkış (Heave)")
-	if max_ty >= 0.05: rank += 1
-	else: unactuated.append("Dönüş (Yaw)")
-	if max_tx >= 0.25: rank += 1
-	if max_tz >= 0.25: rank += 1
+	var coupled_axes: PackedStringArray = []
+	var axis_caps: Array[float] = [minf(max_fx_pos, max_fx_neg), max_fy_pos, max_fz_pos, max_tx, max_ty, max_tz]
+	var axis_th: Array[float] = [1.0, 1.0, 1.0, 0.25, 0.05, 0.25]
+	var active_axis_count: int = 0
+	for ai in range(6):
+		if axis_caps[ai] < axis_th[ai]:
+			unactuated.append(axis_names[ai])
+		else:
+			active_axis_count += 1
+	if active_axis_count > rank:
+		coupled_axes.append("%d aktif eksen %d bağımsız serbestlik derecesini paylaşıyor" % [active_axis_count, rank])
 
 	var ctrl_score: float = clampf((float(rank) / 6.0) * 100.0, 0.0, 100.0)
 	var thrust_to_weight: float = max_fz_pos / maxf(1.0, config.dry_mass_kg * ROVConfig.GRAVITY)
@@ -421,7 +537,46 @@ static func compute_authority_report(config: ROVConfig) -> Dictionary:
 		"yaw_nm": max_ty,
 		"roll_nm": max_tz,
 		"unactuated_axes": unactuated,
+		"coupled_axes": coupled_axes,
 	}
+
+
+static func _compute_matrix_rank_6xn(w_mat: Array[PackedFloat64Array], n_cols: int, tol: float = 1e-4) -> int:
+	if n_cols <= 0 or w_mat.size() != 6:
+		return 0
+	var mat: Array[PackedFloat64Array] = []
+	for r in range(6):
+		mat.append(w_mat[r].duplicate())
+	var rank: int = 0
+	var cur_row: int = 0
+	for col in range(n_cols):
+		if cur_row >= 6:
+			break
+		var pivot_r: int = cur_row
+		var best_v: float = absf(mat[cur_row][col])
+		for r in range(cur_row + 1, 6):
+			var v: float = absf(mat[r][col])
+			if v > best_v:
+				best_v = v
+				pivot_r = r
+		if best_v <= tol:
+			continue
+		if pivot_r != cur_row:
+			var tmp: PackedFloat64Array = mat[cur_row]
+			mat[cur_row] = mat[pivot_r]
+			mat[pivot_r] = tmp
+		var piv: float = mat[cur_row][col]
+		for c in range(col, n_cols):
+			mat[cur_row][c] /= piv
+		for r in range(cur_row + 1, 6):
+			var fac: float = mat[r][col]
+			if absf(fac) <= 1e-12:
+				continue
+			for c in range(col, n_cols):
+				mat[r][c] -= fac * mat[cur_row][c]
+		rank += 1
+		cur_row += 1
+	return rank
 
 
 static func _invert_6x6(m: Array[PackedFloat64Array]) -> Array[PackedFloat64Array]:

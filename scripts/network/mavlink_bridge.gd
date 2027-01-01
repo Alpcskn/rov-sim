@@ -13,7 +13,7 @@ extends Node
 ##     - SERVO_OUTPUT_RAW (#36 @ 10Hz)     : 16-ch PWM (1..8 thrusters, 9 lights, 10 gripper, 11 gimbal, 12 lasers)
 ##     - RC_CHANNELS (#65 @ 10Hz)          : Active pilot/GCS 18-ch RC view
 ##     - VFR_HUD (#74 @ 10Hz)              : Airspeed, groundspeed, -depth_m, climb, heading, throttle%
-##     - DISTANCE_SENSOR (#132 @ 10Hz)     : Downward Ping1D altimeter (id=0) & forward laser/sonar (id=1)
+##     - DISTANCE_SENSOR (#132 @ 10Hz)     : Mounted Ping1D altimeter (id=0) & mounted laser/sonar (id=1)
 ##     - SCALED_PRESSURE2 (#137 @ 10Hz)    : Bar30 water pressure (hPa) & water temp (cdegC)
 ##     - BATTERY_STATUS (#147 @ 2Hz)       : Voltages, current, consumed mAh, remaining %
 ##     - HOME_POSITION (#242 @ 0.5Hz)      : Launch origin Lat/Lon/Alt
@@ -87,6 +87,10 @@ const MSG_COMMAND_ACK: int = 77
 const MSG_SET_POSITION_TARGET_LOCAL_NED: int = 84
 const MSG_SET_POSITION_TARGET_GLOBAL_INT: int = 86
 const MSG_DISTANCE_SENSOR: int = 132
+const MAV_DISTANCE_SENSOR_ULTRASOUND := 1
+const MAV_SENSOR_ROTATION_PITCH_90 := 24
+const MAV_SENSOR_ROTATION_PITCH_270 := 25
+const MAV_SENSOR_ROTATION_CUSTOM := 100
 const MSG_SCALED_PRESSURE2: int = 137
 const MSG_BATTERY_STATUS: int = 147
 const MSG_AUTOPILOT_VERSION: int = 148
@@ -158,10 +162,17 @@ const MAV_CMD_COMPONENT_ARM_DISARM: int = 400
 const MAV_CMD_SET_MESSAGE_INTERVAL: int = 511
 const MAV_CMD_REQUEST_MESSAGE: int = 512
 const MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES: int = 520
+const MAV_CMD_REQUEST_CAMERA_INFORMATION: int = 521
 const MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW: int = 1000
 const MAV_CMD_IMAGE_START_CAPTURE: int = 2000
 const MAV_CMD_VIDEO_START_CAPTURE: int = 2500
 const MAV_CMD_VIDEO_STOP_CAPTURE: int = 2501
+const MAV_CMD_REQUEST_VIDEO_STREAM_INFORMATION: int = 2504
+
+# Honest common.xml MAV_PROTOCOL_CAPABILITY mask (no FTP/BYTEWISE/TERRAIN/FLIGHT_TERM/COMPASS_CAL/FENCE/RALLY/SET_ATTITUDE_TARGET):
+# PARAM_FLOAT(0x0002) | MISSION_INT(0x0004) | COMMAND_INT(0x0008) | SET_POSITION_TARGET_LOCAL_NED(0x0080) |
+# SET_POSITION_TARGET_GLOBAL_INT(0x0100) | MAVLINK2(0x2000)
+const CAP_HONEST: int = 0x0002 | 0x0004 | 0x0008 | 0x0080 | 0x0100 | 0x2000
 
 const MAV_RESULT_ACCEPTED: int = 0
 const MAV_RESULT_TEMPORARILY_REJECTED: int = 1
@@ -179,6 +190,10 @@ var gcs_port: int = 14550
 var local_bind_port: int = 14555
 
 var gcs_connected: bool = false
+var is_in_workshop: bool = false
+var video_stream_active: bool = false
+var arm_request_fn: Callable = Callable()  # (want_arm: bool) -> {"ok": bool, "result": int, "reason": String}
+var mode_request_fn: Callable = Callable() # (mode_id: int) -> {"ok": bool, "result": int, "reason": String}
 var packets_tx: int = 0
 var packets_rx: int = 0
 var crc_errors_rx: int = 0
@@ -227,6 +242,10 @@ var _t_named: float = 0.0
 var _t_cam: float = 0.0
 var _cam_announced: bool = false
 var _last_wp_sent: int = -1
+var _last_reached_wp_sent: int = -1
+var _home_world: Vector3 = Vector3.ZERO
+var _wp_speed_mps: float = -1.0
+var _wp_actions: Dictionary = {} # wp_idx -> Array[Dictionary]
 
 
 func _ready() -> void:
@@ -296,6 +315,30 @@ func get_status_text() -> String:
 
 func is_gcs_driving() -> bool:
 	return manual_override_active or rc_override_active
+
+
+func has_gcs_stick_input() -> bool:
+	return manual_override_active and (
+		absf(gcs_surge) > 0.01 or absf(gcs_sway) > 0.01 or absf(gcs_heave) > 0.01 or
+		absf(gcs_yaw) > 0.01 or absf(gcs_pitch) > 0.01 or absf(gcs_roll) > 0.01
+	)
+
+
+func get_mission_home_world() -> Vector3:
+	return _home_world
+
+
+func get_mission_speed_mps() -> float:
+	return _wp_speed_mps
+
+
+func get_mission_wp_actions() -> Dictionary:
+	return _wp_actions
+
+
+static func godot_body_to_frd(v: Vector3) -> Vector3:
+	# Godot right-handed body (+X right, +Y up, -Z forward) -> Aerospace FRD (+X fwd, +Y right, +Z down), det = +1
+	return Vector3(-v.z, v.x, -v.y)
 
 
 func get_active_axes() -> Dictionary:
@@ -382,7 +425,8 @@ func step_bridge(dt: float, rov: ROVVehicle, tel: Dictionary) -> void:
 
 	# Notify GCS when an AUTO waypoint is reached
 	var reached_wp: int = rov.controller.pop_reached_waypoint()
-	if reached_wp >= 0:
+	if reached_wp >= 0 and reached_wp != _last_reached_wp_sent:
+		_last_reached_wp_sent = reached_wp
 		_send_mission_item_reached(reached_wp)
 		send_statustext("WP #%d REACHED" % (reached_wp + 1), 6)
 
@@ -445,9 +489,8 @@ func step_bridge(dt: float, rov: ROVVehicle, tel: Dictionary) -> void:
 		_t_vfr = 0.0
 		_send_vfr_hud(rov, use_tel)
 		_send_local_position_ned(rov)
-		_send_distance_sensor(0, 0, rov.altimeter_m, 25) # Downward Ping1D altimeter
-		var fwd_r: float = rov.laser_range_m if rov.laser_range_m > 0.05 else rov.sonar_range_m
-		_send_distance_sensor(1, 0, fwd_r, 0) # Forward rangefinder / laser
+		_send_altimeter(rov)
+		_send_tool_range(rov)
 
 	_t_srv += dt
 	if _t_srv >= 0.10: # 10 Hz
@@ -535,15 +578,18 @@ func _send_heartbeat(rov: ROVVehicle) -> void:
 	var base_mode: int = 1 | 8 | 16 | 64 # CUSTOM_MODE + MANUAL + STABILIZE + GUIDED
 	if cmode == 3:
 		base_mode |= 4 # AUTO_ENABLED
-	if rov.controller.armed:
+	if not is_in_workshop and rov.controller.armed:
 		base_mode |= 128 # MAV_MODE_FLAG_SAFETY_ARMED
+	var sys_status: int = 3 # MAV_STATE_STANDBY in workshop
+	if not is_in_workshop:
+		sys_status = 5 if (rov.battery_dead or (rov.damage != null and rov.damage.enclosure_imploded)) else 4 # CRITICAL / ACTIVE
 	var sp := StreamPeerBuffer.new()
 	sp.big_endian = false
 	sp.put_u32(cmode)
 	sp.put_u8(12) # MAV_TYPE_SUBMARINE
 	sp.put_u8(3)  # MAV_AUTOPILOT_ARDUPILOTMEGA
 	sp.put_u8(base_mode)
-	sp.put_u8(4)  # MAV_STATE_ACTIVE
+	sp.put_u8(sys_status)
 	sp.put_u8(3)  # mavlink_version
 	_transmit(MSG_HEARTBEAT, sp.data_array)
 
@@ -588,8 +634,7 @@ func _send_system_time() -> void:
 func _send_autopilot_version() -> void:
 	var sp := StreamPeerBuffer.new()
 	sp.big_endian = false
-	# PROTOCOL_FLOAT(2) | PARAM_FLOAT(1) | MISSION_INT(4) | COMMAND_INT(8) | SET_ATT_TARG(32) | SET_POS_LOCAL(64) | SET_POS_GLOBAL(128) | MAVLINK2(1<<8) = 494 + 256 = 750 -> include standard ArduPilot caps 0xFBFF
-	sp.put_u64(0x000000000000FBFF) # capabilities
+	sp.put_u64(CAP_HONEST) # honest capabilities (FTP=0, BYTEWISE=0, TERRAIN/FENCE/RALLY/COMPASS_CAL/FLIGHT_TERM/SET_ATT=0)
 	sp.put_u64(0x524F564C41423031) # uid "ROVLAB01"
 	sp.put_u32((4 << 24) | (1 << 16) | (2 << 8) | 255) # ArduSub 4.1.2 official release
 	sp.put_u32(0) # middleware_sw_version
@@ -683,13 +728,15 @@ func _send_attitude(rov: ROVVehicle, tel: Dictionary) -> void:
 	var sp := StreamPeerBuffer.new()
 	sp.big_endian = false
 	var ang_local: Vector3 = rov.global_transform.basis.inverse() * rov.angular_velocity
+	var ang_frd: Vector3 = godot_body_to_frd(ang_local)
+	var yaw_rad: float = FlightController._wrap_angle(deg_to_rad(float(tel.get("heading_deg", 0.0))))
 	sp.put_u32(_ticks_ms())
 	sp.put_float(deg_to_rad(float(tel.get("roll_deg", 0.0))))
 	sp.put_float(deg_to_rad(float(tel.get("pitch_deg", 0.0))))
-	sp.put_float(deg_to_rad(float(tel.get("heading_deg", 0.0))))
-	sp.put_float(ang_local.z)
-	sp.put_float(ang_local.x)
-	sp.put_float(-ang_local.y)
+	sp.put_float(yaw_rad)
+	sp.put_float(ang_frd.x) # rollspeed (-ang_local.z)
+	sp.put_float(ang_frd.y) # pitchspeed (+ang_local.x)
+	sp.put_float(ang_frd.z) # yawspeed (-ang_local.y)
 	_transmit(MSG_ATTITUDE, sp.data_array)
 
 
@@ -731,13 +778,20 @@ func _send_rc_channels(rov: ROVVehicle) -> void:
 	var sp := StreamPeerBuffer.new()
 	sp.big_endian = false
 	sp.put_u32(_ticks_ms())
-	var axes: Dictionary = get_active_axes()
-	var pitch_v: float = float(axes.get("pitch", rov.pilot_pitch))
-	var roll_v: float = float(axes.get("roll", rov.pilot_roll))
-	var heave_v: float = float(axes.get("heave", rov.pilot_heave))
-	var yaw_v: float = float(axes.get("yaw", rov.pilot_yaw))
-	var surge_v: float = float(axes.get("surge", rov.pilot_surge))
-	var sway_v: float = float(axes.get("sway", rov.pilot_sway))
+	var pitch_v: float = rov.pilot_pitch
+	var roll_v: float = rov.pilot_roll
+	var heave_v: float = rov.pilot_heave
+	var yaw_v: float = rov.pilot_yaw
+	var surge_v: float = rov.pilot_surge
+	var sway_v: float = rov.pilot_sway
+	if rc_override_active or has_gcs_stick_input():
+		var axes: Dictionary = get_active_axes()
+		pitch_v = float(axes.get("pitch", pitch_v))
+		roll_v = float(axes.get("roll", roll_v))
+		heave_v = float(axes.get("heave", heave_v))
+		yaw_v = float(axes.get("yaw", yaw_v))
+		surge_v = float(axes.get("surge", surge_v))
+		sway_v = float(axes.get("sway", sway_v))
 
 	var ch: Array[int] = [
 		_norm_to_pwm(pitch_v),
@@ -753,11 +807,11 @@ func _send_rc_channels(rov: ROVVehicle) -> void:
 		1900 if rov.lasers_enabled else 1100,
 	]
 	for idx in range(18):
-		var val_pwm: int = ch[idx] if idx < ch.size() else 1500
+		var val_pwm: int = ch[idx] if idx < ch.size() else 0
 		if rc_override_active and idx < rc_override_pwm.size() and rc_override_pwm[idx] > 0 and rc_override_pwm[idx] < 65535:
 			val_pwm = rc_override_pwm[idx]
-		sp.put_u16(clampi(val_pwm, 800, 2200))
-	sp.put_u8(12)  # chancount
+		sp.put_u16(0 if val_pwm == 0 else clampi(val_pwm, 800, 2200))
+	sp.put_u8(8)   # chancount (8 active primary channels)
 	sp.put_u8(254) # rssi
 	_transmit(MSG_RC_CHANNELS, sp.data_array)
 
@@ -792,15 +846,25 @@ func _send_scaled_pressure2(rov: ROVVehicle, tel: Dictionary) -> void:
 func _send_battery_status(rov: ROVVehicle, tel: Dictionary) -> void:
 	var sp := StreamPeerBuffer.new()
 	sp.big_endian = false
-	var mv: int = clampi(int(roundf(float(tel.get("voltage_v", 14.8)) * 1000.0)), 0, 65000)
-	var cell_mv: int = clampi(mv / 4, 2800, 4350)
-	var cur_ca: int = clampi(int(roundf(float(tel.get("current_a", 0.0)) * 100.0)), -32000, 32000)
-	var rem_pct: int = clampi(int(roundf(float(tel.get("battery_pct", 100.0)))), 0, 100)
-	sp.put_32(int(roundf(rov.battery_mah_used)))
-	sp.put_32(int(roundf(rov.battery_mah_used * 0.53))) # hJ approx
-	sp.put_16(clampi(int(roundf(rov.max_esc_temp_c * 100.0)), -4000, 12000))
+	var cells: int = 4
+	var nom_v: float = 14.8
+	if rov != null and rov.config != null:
+		cells = clampi(int(rov.config.battery.get("cells", 4)), 1, 10)
+		nom_v = maxf(3.7, float(rov.config.battery.get("nominal_v", rov.config.battery_voltage_nominal)))
+	var is_dead: bool = (rov != null and rov.battery_dead)
+	var v_now: float = 0.0 if is_dead else float(tel.get("voltage_v", rov.battery_voltage if rov != null else nom_v))
+	var mv_total: int = 0 if is_dead else clampi(int(round(v_now * 1000.0)), 0, 65000)
+	var cell_mv: int = 0 if is_dead else clampi(int(round(float(mv_total) / float(cells))), 0, 4350)
+	var cur_ca: int = 0 if is_dead else clampi(int(roundf(float(tel.get("current_a", 0.0)) * 100.0)), -32000, 32000)
+	var rem_pct: int = 0 if is_dead else clampi(int(roundf(float(tel.get("battery_pct", rov.battery_percent if rov != null else 100.0)))), 0, 100)
+	var mah_used: float = rov.battery_mah_used if rov != null else 0.0
+	var energy_hj: int = int(roundf(mah_used * nom_v * 0.036)) # 1 mAh * V * 3.6 J / 100 = hJ
+	var esc_temp_cdeg: int = clampi(int(roundf((rov.max_esc_temp_c if rov != null else 22.0) * 100.0)), -4000, 12000)
+	sp.put_32(int(roundf(mah_used)))
+	sp.put_32(energy_hj)
+	sp.put_16(esc_temp_cdeg)
 	for ci in range(10):
-		sp.put_u16(cell_mv if ci < 4 else 65535)
+		sp.put_u16(cell_mv if ci < cells else 65535) # UINT16_MAX = cell not present
 	sp.put_16(cur_ca)
 	sp.put_u8(0) # id
 	sp.put_u8(1) # MAV_BATTERY_FUNCTION_ALL
@@ -809,17 +873,76 @@ func _send_battery_status(rov: ROVVehicle, tel: Dictionary) -> void:
 	_transmit(MSG_BATTERY_STATUS, sp.data_array)
 
 
-func _send_distance_sensor(sensor_id: int, sensor_type: int, dist_m: float, orient: int) -> void:
+func _send_altimeter(rov: ROVVehicle) -> void:
+	if rov.config == null or not rov.config.has_altimeter() or not rov.altimeter_valid:
+		return
+	if not is_finite(rov.altimeter_m) or rov.altimeter_m < 0.0:
+		return
+	var beam := Vector3.DOWN
+	if is_instance_valid(rov._altimeter_mount):
+		beam = (rov.global_basis.inverse() * -rov._altimeter_mount.global_basis.y).normalized()
+	_send_body_distance(0, MAV_DISTANCE_SENSOR_ULTRASOUND, rov.altimeter_m, beam)
+
+
+func _send_tool_range(rov: ROVVehicle) -> void:
+	if rov.config == null:
+		return
+	if rov.config.has_lasers() and rov.lasers_enabled and rov.laser_range_m > .05:
+		var beam := Vector3.FORWARD
+		if not rov._laser_tips.is_empty() and is_instance_valid(rov._laser_tips[0]):
+			beam = (rov.global_basis.inverse() * -rov._laser_tips[0].global_basis.z).normalized()
+		_send_body_distance(1, 0, rov.laser_range_m, beam)
+		return
+	# The sonar range setting is the sweep limit, not a measured obstruction.
+	# With an even number of bins the two central samples straddle the axis.
+	if not rov.config.has_sonar or rov.sonar_bins.size() != ROVVehicle.SONAR_BINS:
+		return
+	var center := ROVVehicle.SONAR_BINS >> 1
+	var distance := minf(rov.sonar_bins[center-1], rov.sonar_bins[center])
+	if distance > .05 and distance < rov.sonar_range_m:
+		var axis := (rov.global_basis.inverse() * -rov.sonar_contact_frame().basis.z).normalized()
+		_send_body_distance(1, MAV_DISTANCE_SENSOR_ULTRASOUND, distance, axis)
+
+
+func _send_body_distance(sensor_id: int, sensor_type: int, distance: float, beam: Vector3) -> void:
+	if not beam.is_finite() or not is_finite(distance):
+		return
+	# Aircraft coordinates are forward/right/down relative to the hull.
+	var orientation := MAV_SENSOR_ROTATION_PITCH_270
+	var attitude := Quaternion.IDENTITY
+	var frd := Vector3(-beam.z, beam.x, -beam.y)
+	if frd.is_equal_approx(Vector3.FORWARD):
+		orientation = MAV_SENSOR_ROTATION_PITCH_90
+	elif not frd.is_equal_approx(Vector3.BACK):
+		var yaw := atan2(frd.y, frd.x)
+		var yaw_step := roundi(yaw / (PI / 4.0))
+		if is_zero_approx(frd.z) and is_zero_approx(yaw - yaw_step * PI / 4.0):
+			orientation = posmod(yaw_step, 8)
+		else:
+			orientation = MAV_SENSOR_ROTATION_CUSTOM
+			var pitch := asin(clampf(-frd.z, -1.0, 1.0))
+			attitude = Quaternion(Vector3.BACK, yaw) * Quaternion(Vector3.UP, pitch)
+	_send_distance_sensor(sensor_id, sensor_type, distance, orientation, attitude)
+
+
+func _send_distance_sensor(sensor_id: int, sensor_type: int, dist_m: float, orient: int, attitude: Quaternion = Quaternion.IDENTITY) -> void:
 	var sp := StreamPeerBuffer.new()
 	sp.big_endian = false
 	sp.put_u32(_ticks_ms())
 	sp.put_u16(15)   # min 15 cm
 	sp.put_u16(5000) # max 50 m
 	sp.put_u16(clampi(int(roundf(dist_m * 100.0)), 15, 5000))
-	sp.put_u8(sensor_type) # 0=laser, 2=sonar
+	sp.put_u8(sensor_type)
 	sp.put_u8(sensor_id)
 	sp.put_u8(orient) # 25=PITCH_270 (downward), 0=forward
 	sp.put_u8(2)      # covariance
+	if orient == MAV_SENSOR_ROTATION_CUSTOM:
+		sp.put_float(0.0) # horizontal and vertical FOV unknown
+		sp.put_float(0.0)
+		sp.put_float(attitude.w)
+		sp.put_float(attitude.x)
+		sp.put_float(attitude.y)
+		sp.put_float(attitude.z)
 	_transmit(MSG_DISTANCE_SENSOR, sp.data_array)
 
 
@@ -864,7 +987,7 @@ func _send_camera_information(rov: ROVVehicle) -> void:
 	sp.put_float(3.6)
 	sp.put_float(3.68)
 	sp.put_float(2.76)
-	sp.put_u32(0x00000008) # CAMERA_CAP_FLAGS_HAS_VIDEO_STREAM
+	sp.put_u32(0x00000008 if video_stream_active else 0) # CAMERA_CAP_FLAGS_HAS_VIDEO_STREAM only when active
 	sp.put_u16(1280)
 	sp.put_u16(720)
 	sp.put_u16(1)
@@ -880,9 +1003,9 @@ func _send_camera_information(rov: ROVVehicle) -> void:
 func _send_video_stream_information() -> void:
 	var sp := StreamPeerBuffer.new()
 	sp.big_endian = false
-	sp.put_float(30.0)
-	sp.put_u32(4000000)
-	sp.put_u16(1)    # VIDEO_STREAM_STATUS_FLAGS_RUNNING
+	sp.put_float(30.0 if video_stream_active else 0.0)
+	sp.put_u32(4000000 if video_stream_active else 0)
+	sp.put_u16(1 if video_stream_active else 0) # VIDEO_STREAM_STATUS_FLAGS_RUNNING only when real RTP stream active
 	sp.put_u16(1280)
 	sp.put_u16(720)
 	sp.put_u16(0)
@@ -891,7 +1014,7 @@ func _send_video_stream_information() -> void:
 	sp.put_u8(1)     # count
 	sp.put_u8(1)     # VIDEO_STREAM_TYPE_RTPUDP
 	_put_fixed_str(sp, "ROVLab Primary FPV", 32)
-	_put_fixed_str(sp, "udp://0.0.0.0:5600", 160)
+	_put_fixed_str(sp, "udp://0.0.0.0:5600" if video_stream_active else "", 160)
 	_transmit_comp(MSG_VIDEO_STREAM_INFORMATION, sp.data_array, COMP_ID_CAMERA)
 
 
@@ -960,7 +1083,7 @@ func _send_mission_item_int(item: Dictionary, mtype: int, target_sys: int = 255,
 	_transmit(MSG_MISSION_ITEM_INT, sp.data_array)
 
 
-func _send_command_ack(cmd_id: int, result_code: int = 0, target_sys: int = 255, target_comp: int = 190) -> void:
+func _send_command_ack(cmd_id: int, result_code: int = 0, target_sys: int = 255, target_comp: int = 190, from_comp: int = COMP_ID) -> void:
 	var sp := StreamPeerBuffer.new()
 	sp.big_endian = false
 	sp.put_u16(cmd_id)
@@ -969,7 +1092,7 @@ func _send_command_ack(cmd_id: int, result_code: int = 0, target_sys: int = 255,
 	sp.put_32(0)   # result_param2
 	sp.put_u8(target_sys)
 	sp.put_u8(target_comp)
-	_transmit(MSG_COMMAND_ACK, sp.data_array)
+	_transmit_comp(MSG_COMMAND_ACK, sp.data_array, from_comp)
 
 
 static func _put_fixed_str(sp: StreamPeerBuffer, s: String, fixed_len: int) -> void:
@@ -1036,11 +1159,98 @@ func _transmit_comp(msgid: int, payload: PackedByteArray, compid: int) -> void:
 # ---------------------------------------------------------------------------
 # Inbound Message Handlers (QGC / BlueOS Cockpit -> ROVLab)
 # ---------------------------------------------------------------------------
+static func _extract_target_sys_comp(msgid: int, payload: PackedByteArray) -> Vector2i:
+	match msgid:
+		MSG_SET_MODE:
+			return Vector2i(int(_pad_payload(payload, 6)[4]), -1)
+		MSG_PARAM_REQUEST_READ:
+			var p20 := _pad_payload(payload, 20)
+			return Vector2i(int(p20[2]), int(p20[3]))
+		MSG_PARAM_REQUEST_LIST, MSG_MISSION_REQUEST_LIST, MSG_MISSION_CLEAR_ALL:
+			var p3 := _pad_payload(payload, 3)
+			return Vector2i(int(p3[0]), int(p3[1]))
+		MSG_PARAM_SET:
+			var p23 := _pad_payload(payload, 23)
+			return Vector2i(int(p23[4]), int(p23[5]))
+		MSG_MANUAL_CONTROL:
+			var p11 := _pad_payload(payload, 11)
+			return Vector2i(int(p11[10]), -1)
+		MSG_RC_CHANNELS_OVERRIDE:
+			var p18 := _pad_payload(payload, 18)
+			return Vector2i(int(p18[16]), int(p18[17]))
+		MSG_MISSION_COUNT, MSG_MISSION_REQUEST_INT, MSG_MISSION_REQUEST:
+			var p5 := _pad_payload(payload, 5)
+			return Vector2i(int(p5[2]), int(p5[3]))
+		MSG_MISSION_ITEM_INT:
+			var p34 := _pad_payload(payload, 34)
+			return Vector2i(int(p34[32]), int(p34[33]))
+		MSG_COMMAND_LONG, MSG_COMMAND_INT:
+			var p32 := _pad_payload(payload, 32)
+			return Vector2i(int(p32[30]), int(p32[31]))
+		MSG_SET_POSITION_TARGET_LOCAL_NED, MSG_SET_POSITION_TARGET_GLOBAL_INT:
+			var p52 := _pad_payload(payload, 52)
+			return Vector2i(int(p52[50]), int(p52[51]))
+		_:
+			return Vector2i(-1, -1)
+
+
+func _evaluate_arm_request(want_arm: bool, rov: ROVVehicle) -> Dictionary:
+	if is_in_workshop:
+		return {"ok": false, "result": MAV_RESULT_TEMPORARILY_REJECTED, "reason": "PRE-ARM: VEHICLE IN WORKSHOP BENCH"}
+	if arm_request_fn.is_valid():
+		var rv: Variant = arm_request_fn.call(want_arm)
+		if rv is Dictionary:
+			var rd := rv as Dictionary
+			var ok_b: bool = bool(rd.get("ok", false))
+			return {
+				"ok": ok_b,
+				"result": int(rd.get("result", MAV_RESULT_ACCEPTED if ok_b else MAV_RESULT_DENIED)),
+				"reason": str(rd.get("reason", "")),
+			}
+	if want_arm and rov != null:
+		if rov.battery_dead:
+			return {"ok": false, "result": MAV_RESULT_DENIED, "reason": "PRE-ARM: BATTERY DEAD (0.0V)"}
+		if rov.damage != null and rov.damage.enclosure_imploded:
+			return {"ok": false, "result": MAV_RESULT_DENIED, "reason": "PRE-ARM: ENCLOSURE IMPLODED"}
+		if rov.config == null or rov.config.thrusters.is_empty():
+			return {"ok": false, "result": MAV_RESULT_DENIED, "reason": "PRE-ARM: NO THRUSTERS"}
+	gcs_arm_requested.emit(want_arm)
+	return {"ok": true, "result": MAV_RESULT_ACCEPTED, "reason": "ARMED MOTORS" if want_arm else "DISARMED MOTORS"}
+
+
+func _evaluate_mode_request(mode_id: int, rov: ROVVehicle) -> Dictionary:
+	if is_in_workshop:
+		return {"ok": false, "result": MAV_RESULT_TEMPORARILY_REJECTED, "reason": "MODE REJECTED: VEHICLE IN WORKSHOP BENCH"}
+	if mode_request_fn.is_valid():
+		var rv: Variant = mode_request_fn.call(mode_id)
+		if rv is Dictionary:
+			var rd := rv as Dictionary
+			var ok_b: bool = bool(rd.get("ok", false))
+			return {
+				"ok": ok_b,
+				"result": int(rd.get("result", MAV_RESULT_ACCEPTED if ok_b else MAV_RESULT_DENIED)),
+				"reason": str(rd.get("reason", "")),
+			}
+	if rov != null:
+		if mode_id == FlightController.Mode.POS_HOLD and rov.config != null and not rov.config.has_dvl:
+			return {"ok": false, "result": MAV_RESULT_DENIED, "reason": "POS_HOLD DENIED: NO DVL-A50"}
+		if mode_id == FlightController.Mode.ALTITUDE_HOLD and rov.config != null and not rov.config.has_altimeter():
+			return {"ok": false, "result": MAV_RESULT_DENIED, "reason": "ALT_HOLD DENIED: NO ALTIMETER"}
+		if mode_id == FlightController.Mode.AUTO and (missions.get(0, []) as Array).is_empty():
+			return {"ok": false, "result": MAV_RESULT_DENIED, "reason": "AUTO DENIED: MISSION EMPTY"}
+	gcs_mode_requested.emit(mode_id)
+	return {"ok": true, "result": MAV_RESULT_ACCEPTED, "reason": ""}
+
+
 func _handle_inbound_message(msg: Dictionary, rov: ROVVehicle) -> void:
 	var msgid: int = int(msg["msgid"])
 	var payload: PackedByteArray = msg["payload"]
 	var src_sys: int = int(msg.get("sysid", 255))
 	var src_comp: int = int(msg.get("compid", 190))
+	var tgt: Vector2i = _extract_target_sys_comp(msgid, payload)
+	if tgt.x > 0 and tgt.x != SYS_ID:
+		return
+	var tgt_comp: int = tgt.y
 	_last_gcs_rx_sec = _sim_sec
 
 	match msgid:
@@ -1169,10 +1379,14 @@ func _handle_inbound_message(msg: Dictionary, rov: ROVVehicle) -> void:
 			sp_sm.big_endian = false
 			sp_sm.data_array = padded_sm
 			var cmode: int = sp_sm.get_u32()
-			gcs_mode_requested.emit(ardusub_to_flight_mode(cmode))
+			var m_res: Dictionary = _evaluate_mode_request(ardusub_to_flight_mode(cmode), rov)
+			if not str(m_res.get("reason", "")).is_empty():
+				send_statustext(str(m_res["reason"]), 4 if not bool(m_res["ok"]) else 6)
 			gcs_activity_detected.emit()
 
 		MSG_SET_POSITION_TARGET_LOCAL_NED:
+			if is_in_workshop:
+				return
 			var padded_ned: PackedByteArray = _pad_payload(payload, 53)
 			var sp_n := StreamPeerBuffer.new()
 			sp_n.big_endian = false
@@ -1191,10 +1405,12 @@ func _handle_inbound_message(msg: Dictionary, rov: ROVVehicle) -> void:
 				var y_rad: float = -yaw_ned if (mask_n & 1024) == 0 else NAN
 				rov.controller.set_guided_target(world_tgt, y_rad)
 				if rov.controller.mode != FlightController.Mode.GUIDED:
-					gcs_mode_requested.emit(FlightController.Mode.GUIDED)
+					_evaluate_mode_request(FlightController.Mode.GUIDED, rov)
 					rov.controller.set_guided_target(world_tgt, y_rad)
 
 		MSG_SET_POSITION_TARGET_GLOBAL_INT:
+			if is_in_workshop:
+				return
 			var padded_gi: PackedByteArray = _pad_payload(payload, 53)
 			var sp_g := StreamPeerBuffer.new()
 			sp_g.big_endian = false
@@ -1203,11 +1419,11 @@ func _handle_inbound_message(msg: Dictionary, rov: ROVVehicle) -> void:
 			var lat_i: int = sp_g.get_32()
 			var lon_i: int = sp_g.get_32()
 			var alt_g: float = sp_g.get_float()
-			if rov != null:
+			if rov != null and (lat_i != 0 or lon_i != 0):
 				var world_g: Vector3 = global_int_to_world(lat_i, lon_i, alt_g)
 				rov.controller.set_guided_target(world_g, NAN)
 				if rov.controller.mode != FlightController.Mode.GUIDED:
-					gcs_mode_requested.emit(FlightController.Mode.GUIDED)
+					_evaluate_mode_request(FlightController.Mode.GUIDED, rov)
 					rov.controller.set_guided_target(world_g, NAN)
 
 		MSG_MISSION_REQUEST_LIST:
@@ -1220,8 +1436,11 @@ func _handle_inbound_message(msg: Dictionary, rov: ROVVehicle) -> void:
 			var padded_mc2: PackedByteArray = _pad_payload(payload, 3)
 			var mtype_c: int = int(padded_mc2[2])
 			missions[mtype_c] = []
-			if mtype_c == 0 and rov != null:
-				rov.controller.set_mission_waypoints([])
+			if mtype_c == 0:
+				_last_reached_wp_sent = -1
+				_wp_actions.clear()
+				if rov != null:
+					rov.controller.set_mission_waypoints([])
 			_send_mission_ack(MAV_MISSION_ACCEPTED, mtype_c, src_sys, src_comp)
 
 		MSG_MISSION_COUNT:
@@ -1233,6 +1452,8 @@ func _handle_inbound_message(msg: Dictionary, rov: ROVVehicle) -> void:
 			var _ts_c: int = sp_cnt.get_u8()
 			var _tc_c: int = sp_cnt.get_u8()
 			var mtype_in: int = sp_cnt.get_u8()
+			if mtype_in == 0:
+				_last_reached_wp_sent = -1
 			if cnt_in == 0:
 				missions[mtype_in] = []
 				if mtype_in == 0 and rov != null:
@@ -1322,7 +1543,7 @@ func _handle_inbound_message(msg: Dictionary, rov: ROVVehicle) -> void:
 			var p6: float = sp_cl.get_float()
 			var p7: float = sp_cl.get_float()
 			var cmd: int = sp_cl.get_u16()
-			_dispatch_command(cmd, p1, p2, p3, p4, p5, p6, p7, false, 0, 0, 0.0, rov, src_sys, src_comp)
+			_dispatch_command(cmd, p1, p2, p3, p4, p5, p6, p7, false, 0, 0, 0.0, rov, src_sys, src_comp, tgt_comp)
 
 		MSG_COMMAND_INT:
 			var padded_ci: PackedByteArray = _pad_payload(payload, 35)
@@ -1337,26 +1558,36 @@ func _handle_inbound_message(msg: Dictionary, rov: ROVVehicle) -> void:
 			var iy: int = sp_ci.get_32()
 			var iz: float = sp_ci.get_float()
 			var icmd: int = sp_ci.get_u16()
-			_dispatch_command(icmd, ip1, ip2, ip3, ip4, float(ix), float(iy), iz, true, ix, iy, iz, rov, src_sys, src_comp)
+			_dispatch_command(icmd, ip1, ip2, ip3, ip4, float(ix), float(iy), iz, true, ix, iy, iz, rov, src_sys, src_comp, tgt_comp)
 
 
 func _dispatch_command(
 	cmd: int, p1: float, p2: float, p3: float, p4: float, p5: float, p6: float, p7: float,
 	is_int: bool, ix: int, iy: int, iz: float,
-	rov: ROVVehicle, src_sys: int, src_comp: int
+	rov: ROVVehicle, src_sys: int, src_comp: int, target_comp: int = COMP_ID
 ) -> void:
+	var ack_comp: int = COMP_ID_CAMERA if target_comp == COMP_ID_CAMERA else COMP_ID
+	if target_comp != 0 and target_comp != COMP_ID and target_comp != COMP_ID_CAMERA and target_comp != -1:
+		return
 	match cmd:
 		MAV_CMD_COMPONENT_ARM_DISARM:
 			var want_arm: bool = p1 > 0.5
-			gcs_arm_requested.emit(want_arm)
-			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp)
-			send_statustext("ARMED MOTORS" if want_arm else "DISARMED MOTORS", 6)
-			gcs_activity_detected.emit()
+			var arm_res: Dictionary = _evaluate_arm_request(want_arm, rov)
+			_send_command_ack(cmd, int(arm_res["result"]), src_sys, src_comp, ack_comp)
+			var arm_reason: String = str(arm_res.get("reason", ""))
+			if not arm_reason.is_empty():
+				send_statustext(arm_reason, 6 if bool(arm_res["ok"]) else 4)
+			if bool(arm_res["ok"]):
+				gcs_activity_detected.emit()
 
 		MAV_CMD_DO_SET_MODE:
-			gcs_mode_requested.emit(ardusub_to_flight_mode(int(roundf(p2))))
-			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp)
-			gcs_activity_detected.emit()
+			var mode_res: Dictionary = _evaluate_mode_request(ardusub_to_flight_mode(int(roundf(p2))), rov)
+			_send_command_ack(cmd, int(mode_res["result"]), src_sys, src_comp, ack_comp)
+			var mode_reason: String = str(mode_res.get("reason", ""))
+			if not mode_reason.is_empty():
+				send_statustext(mode_reason, 6 if bool(mode_res["ok"]) else 4)
+			if bool(mode_res["ok"]):
+				gcs_activity_detected.emit()
 
 		MAV_CMD_DO_MOTOR_TEST:
 			var motor_idx: int = int(roundf(p1)) - 1
@@ -1369,54 +1600,96 @@ func _dispatch_command(
 			else: # PERCENT (-100..100)
 				thr_norm = clampf(p3 / 100.0, -1.0, 1.0)
 			var dur_s: float = p4 if p4 > 0.001 else (2.0 if absf(thr_norm) > 0.01 else 0.0)
-			if rov == null or motor_idx < 0 or motor_idx >= rov.config.thrusters.size():
-				_send_command_ack(cmd, MAV_RESULT_DENIED, src_sys, src_comp)
+			if is_in_workshop:
+				_send_command_ack(cmd, MAV_RESULT_TEMPORARILY_REJECTED, src_sys, src_comp, ack_comp)
+				send_statustext("MOTOR TEST REJECTED: VEHICLE IN WORKSHOP BENCH", 4)
+			elif rov == null or rov.config == null or motor_idx < 0 or motor_idx >= rov.config.thrusters.size():
+				_send_command_ack(cmd, MAV_RESULT_DENIED, src_sys, src_comp, ack_comp)
 			else:
 				gcs_motor_test_requested.emit(motor_idx, thr_norm, dur_s)
-				_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp)
+				_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp, ack_comp)
 				gcs_activity_detected.emit()
 
 		MAV_CMD_DO_MOUNT_CONTROL, MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW:
 			var tilt_d: float = p1 * 0.01 if (cmd == MAV_CMD_DO_MOUNT_CONTROL and absf(p1) > 90.0) else p1
 			gcs_mount_tilt_requested.emit(clampf(tilt_d, -55.0, 55.0))
-			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp)
+			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp, ack_comp)
 
 		MAV_CMD_DO_SET_SERVO:
 			gcs_servo_requested.emit(int(roundf(p1)), int(roundf(p2)))
-			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp)
+			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp, ack_comp)
 
 		MAV_CMD_DO_GRIPPER:
 			# p2: 0=RELEASE, 1=GRAB, 2=TOGGLE
-			var g_act: int = clampi(int(roundf(p2)), 0, 2)
-			gcs_gripper_requested.emit(g_act)
-			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp)
+			if is_in_workshop:
+				_send_command_ack(cmd, MAV_RESULT_TEMPORARILY_REJECTED, src_sys, src_comp, ack_comp)
+				send_statustext("GRIPPER REJECTED: VEHICLE IN WORKSHOP BENCH", 4)
+			elif rov != null:
+				var ft: String = rov.config.get_front_tool_id() if rov.config != null else "none"
+				var gt: String = rov.config.get_gripper_type() if rov.config != null else "none"
+				var has_grip_tool: bool = (ft == "newton" or ft == "heavy_arm_5dof" or gt in ["newton", "heavy_arm_5dof", "gripper"])
+				var blocked: bool = rov.is_tools_locked_by_bms() or rov.battery_dead or (rov.damage != null and rov.damage.enclosure_imploded) or not has_grip_tool
+				if blocked:
+					_send_command_ack(cmd, MAV_RESULT_DENIED, src_sys, src_comp, ack_comp)
+					send_statustext("GRIPPER DENIED: BMS LOCK / DEAD / NOT INSTALLED", 4)
+				else:
+					var g_act: int = clampi(int(roundf(p2)), 0, 2)
+					gcs_gripper_requested.emit(g_act)
+					_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp, ack_comp)
+			else:
+				_send_command_ack(cmd, MAV_RESULT_DENIED, src_sys, src_comp, ack_comp)
 
 		MAV_CMD_IMAGE_START_CAPTURE, MAV_CMD_DO_DIGICAM_CONTROL:
 			gcs_photo_requested.emit()
-			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp)
+			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp, ack_comp)
 
-		MAV_CMD_IMAGE_STOP_CAPTURE, MAV_CMD_VIDEO_START_CAPTURE, MAV_CMD_VIDEO_STOP_CAPTURE:
-			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp)
+		MAV_CMD_IMAGE_STOP_CAPTURE:
+			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp, ack_comp)
+
+		MAV_CMD_VIDEO_START_CAPTURE, MAV_CMD_VIDEO_STOP_CAPTURE:
+			var v_res: int = MAV_RESULT_ACCEPTED if video_stream_active else MAV_RESULT_UNSUPPORTED
+			_send_command_ack(cmd, v_res, src_sys, src_comp, ack_comp)
+
+		MAV_CMD_REQUEST_CAMERA_INFORMATION:
+			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp, COMP_ID_CAMERA)
+			_send_camera_information(rov)
+
+		MAV_CMD_REQUEST_VIDEO_STREAM_INFORMATION:
+			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp, COMP_ID_CAMERA)
+			_send_video_stream_information()
 
 		MAV_CMD_DO_REPOSITION:
-			if rov != null:
-				var rep_pos: Vector3
-				if is_int:
-					rep_pos = global_int_to_world(ix, iy, iz)
-				else:
-					rep_pos = global_int_to_world(int(round(p5 * 1e7)), int(round(p6 * 1e7)), p7)
-				var yaw_r: float = -p4 if not is_nan(p4) and absf(p4) <= TAU else NAN
-				rov.controller.set_guided_target(rep_pos, yaw_r)
-				if rov.controller.mode != FlightController.Mode.GUIDED:
-					gcs_mode_requested.emit(FlightController.Mode.GUIDED)
+			if is_in_workshop:
+				_send_command_ack(cmd, MAV_RESULT_TEMPORARILY_REJECTED, src_sys, src_comp, ack_comp)
+			else:
+				if rov != null:
+					var rep_pos: Vector3
+					if is_int:
+						rep_pos = global_int_to_world(ix, iy, iz)
+					else:
+						rep_pos = global_int_to_world(int(round(p5 * 1e7)), int(round(p6 * 1e7)), p7)
+					var yaw_r: float = -p4 if not is_nan(p4) and absf(p4) <= TAU else NAN
 					rov.controller.set_guided_target(rep_pos, yaw_r)
-			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp)
+					if rov.controller.mode != FlightController.Mode.GUIDED:
+						_evaluate_mode_request(FlightController.Mode.GUIDED, rov)
+						rov.controller.set_guided_target(rep_pos, yaw_r)
+				_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp, ack_comp)
 
 		MAV_CMD_MISSION_START:
-			if rov != null:
-				_apply_mission_to_controller(rov)
-				gcs_mode_requested.emit(FlightController.Mode.AUTO)
-			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp)
+			if is_in_workshop:
+				_send_command_ack(cmd, MAV_RESULT_TEMPORARILY_REJECTED, src_sys, src_comp, ack_comp)
+				send_statustext("MISSION START REJECTED: VEHICLE IN WORKSHOP BENCH", 4)
+			elif rov != null:
+				_last_reached_wp_sent = -1
+				var wps_applied: Array[Vector3] = _apply_mission_to_controller(rov)
+				if wps_applied.is_empty():
+					_send_command_ack(cmd, MAV_RESULT_DENIED, src_sys, src_comp, ack_comp)
+					send_statustext("MISSION START DENIED: NO NAV WAYPOINTS", 4)
+				else:
+					var m_start_res: Dictionary = _evaluate_mode_request(FlightController.Mode.AUTO, rov)
+					_send_command_ack(cmd, int(m_start_res["result"]), src_sys, src_comp, ack_comp)
+			else:
+				_send_command_ack(cmd, MAV_RESULT_DENIED, src_sys, src_comp, ack_comp)
 
 		MAV_CMD_PREFLIGHT_CALIBRATION:
 			if rov != null:
@@ -1424,48 +1697,85 @@ func _dispatch_command(
 				if absf(p3 - 1.0) < 0.1:
 					rov.baro_depth_offset_m = 0.0
 				rov.controller.level_attitude_trim()
-			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp)
+			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp, ack_comp)
 			send_statustext("Calibration successful (IMU/Bar30 Zeroed)", 6)
 
 		MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN:
-			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp)
+			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp, ack_comp)
 			if int(roundf(p1)) >= 1:
 				send_statustext("ROVLab vehicle soft-resetting to dive spawn...", 6)
 				gcs_reboot_requested.emit()
 
 		MAV_CMD_REQUEST_AUTOPILOT_CAPABILITIES:
-			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp)
+			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp, ack_comp)
 			_send_autopilot_version()
 
 		MAV_CMD_SET_MESSAGE_INTERVAL:
-			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp)
+			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp, ack_comp)
 
 		MAV_CMD_REQUEST_MESSAGE:
 			var req_id: int = int(roundf(p1))
-			_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp)
 			match req_id:
 				MSG_AUTOPILOT_VERSION:
+					_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp, ack_comp)
 					_send_autopilot_version()
 				MSG_CAMERA_INFORMATION:
+					_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp, COMP_ID_CAMERA)
 					_send_camera_information(rov)
 				MSG_VIDEO_STREAM_INFORMATION:
+					_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp, COMP_ID_CAMERA)
 					_send_video_stream_information()
 				MSG_HOME_POSITION:
+					_send_command_ack(cmd, MAV_RESULT_ACCEPTED, src_sys, src_comp, ack_comp)
 					_send_home_position()
+				_:
+					_send_command_ack(cmd, MAV_RESULT_UNSUPPORTED, src_sys, src_comp, ack_comp)
 
 		_:
-			_send_command_ack(cmd, MAV_RESULT_UNSUPPORTED, src_sys, src_comp)
+			_send_command_ack(cmd, MAV_RESULT_UNSUPPORTED, src_sys, src_comp, ack_comp)
 
 
-func _apply_mission_to_controller(rov: ROVVehicle) -> void:
-	if rov == null:
-		return
-	var arr: Array = missions.get(0, []) as Array
+func _apply_mission_to_controller(rov: ROVVehicle) -> Array[Vector3]:
 	var wps: Array[Vector3] = []
+	_wp_actions.clear()
+	_wp_speed_mps = -1.0
+	var arr: Array = missions.get(0, []) as Array
+	var spawn_fallback: Vector3 = rov.global_position if rov != null else Vector3.ZERO
+	_home_world = spawn_fallback
 	for item_v in arr:
+		if not (item_v is Dictionary):
+			continue
 		var item: Dictionary = item_v as Dictionary
-		wps.append(global_int_to_world(int(item.get("x", 0)), int(item.get("y", 0)), float(item.get("z", -2.0))))
-	rov.controller.set_mission_waypoints(wps, true)
+		var seq_i: int = int(item.get("seq", -1))
+		var cmd_i: int = int(item.get("command", 0))
+		var frame_i: int = int(item.get("frame", 3))
+		var mx: int = int(item.get("x", 0))
+		var my: int = int(item.get("y", 0))
+		var mz: float = float(item.get("z", -2.0))
+		if seq_i == 0:
+			if frame_i != 1 and (mx != 0 or my != 0):
+				_home_world = global_int_to_world(mx, my, mz)
+			continue
+		match cmd_i:
+			178: # MAV_CMD_DO_CHANGE_SPEED
+				var spd: float = float(item.get("param2", 0.0))
+				if spd > 0.0:
+					_wp_speed_mps = maxf(0.1, spd)
+			183, 211: # MAV_CMD_DO_SET_SERVO, MAV_CMD_DO_GRIPPER
+				var act_key: int = wps.size()
+				if not _wp_actions.has(act_key):
+					_wp_actions[act_key] = []
+				(_wp_actions[act_key] as Array).append(item.duplicate(true))
+			20: # MAV_CMD_NAV_RETURN_TO_LAUNCH
+				wps.append(_home_world)
+			16, 17, 19, 82: # NAV_WAYPOINT, LOITER_UNLIM, LOITER_TIME, SPLINE_WAYPOINT
+				if frame_i != 1 and (mx != 0 or my != 0):
+					wps.append(global_int_to_world(mx, my, mz))
+			_:
+				pass
+	if rov != null:
+		rov.controller.set_mission_waypoints(wps, true)
+	return wps
 
 
 func _has_any_rc_axis_override() -> bool:

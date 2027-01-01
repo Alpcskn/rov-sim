@@ -10,7 +10,9 @@
 * **Yeniden Dağıtımlı (RPI) 6-DoF İtici Mikser & Canlı PID Ayarı:** Herhangi bir N-motor yerleşimine ve anlık motor arızalarına adapte olan RPI kontrol tahsisi + ArduSub 5 uçuş modu (`MANUEL`, `STABILIZE`, `DEPTH HOLD`, `POS HOLD`, `ALT HOLD — Dip Takip`).
 * **Prosedürel PBR Görsel Motoru:** Karbon fiber, fırçalanmış alüminyum, paslı deniz çeliği ve sentetik köpük normal/roughness dokuları; içi boş gerçek profil Kort nozulları, bükülmüş 3 kanatlı pervaneler, hacimsel fener ve güneş ışınları (god-rays), Snell Penceresi su yüzeyi, Voronoi kaustik & kum dalgalı taban, hidrotermal siyah baca dumanları ve yüzme shader'lı 3D balık sürüleri.
 * **Sanal Test Havuzu & Mühendislik Dinamometresi (Dyno Lab):** Bollard itki, hidrodinamik direnç/güç poları, maksimum sürat ve menzil eğrisi, 30° yalpa serbest salınım stabilite testi, 1 m Depth-Hold PID basamak tepkisi, tek motor arıza dayanıklılık matrisi ve `.md` / `.csv` dışa aktarım.
-* **Parametrik Araç Builder & CAD Atölyesi (`.STEP`, `.STL`, `.OBJ`, `.GLB`, `.GLTF`):** Hazır şasi mimarileri, canlı boyutlandırma, CAD'den otomatik hacim/CoB/atalet tensörü/sürüklenme alanı çıkarımı ve X-simetrik 3D yüzeye bileşen montajı.
+* **Açık Deniz, Mothership & USV Tandem Operasyonları:** Liman, adalar, fener, gemi/batık sahaları (`assets/models/open_ocean/`), 4 USV modeli (`blueboat`, `degz_kemi_carrier`, `degz_kemi_jet`, `degz_kemi_utras`), su yüzeyi kaldırma/itki fiziği, hava/zaman döngüsü ve tandem USV-ROV HUD (`usv_tandem_hud.gd`).
+* **12 Dalış Ortamı & 10 ROV Modeli:** 5 temel ortam (`baslangic`, `havuz`, `baraj_dalisi`, `atolye`, `abisal_cukur`) + 7 Keşif sahası (`fener_burnu`, `sedef_batigi`, `poyraz`, `ag_koyu`, `mermer_gecidi`, `bazalt`, `sogut_koprusu`); 10 ROV ve 9 refit modeli.
+* **Parametrik Araç Builder & CAD Atölyesi (`.STEP`, `.3MF`, `.STL`, `.OBJ`, `.GLB`, `.GLTF`):** Hazır şasi mimarileri, canlı boyutlandırma, CAD'den otomatik hacim/CoB/atalet tensörü/sürüklenme alanı çıkarımı, ArduSub yerleşim eşleştirme, CAD PBR boyayıcı, donanım montaj editörü ve X-simetrik 3D yüzeye bileşen montajı.
 
 ---
 
@@ -51,15 +53,16 @@ godot --headless --path . -s tests/run_tests.gd
 ## Proje Yapısı
 
 ```text
-assets/models/      # Oyun içi hazır .glb araç, aksesuar, adaptör ve ortam modelleri + dokular
-data/               # Ortam ve araç montaj manifest dosyaları (JSON)
+assets/menu/        # Ana menü vitrin görseli
+assets/models/      # 10 ROV, 4 USV, 9 refit, 12 ortam, 20 açık deniz, aksesuar ve adaptör .glb + dokular
+data/               # Ortam, Keşif sahaları ve araç montaj manifest dosyaları (JSON)
 designs/            # Örnek özel araç tasarımları (*.rov.json)
-sample_cad/         # Test ve demo için örnek CAD dosyaları (.step, .stl, .obj)
-scenes/             # Godot sahne dosyaları (workshop_scene, dive_scene, main)
-scripts/            # GDScript çekirdek kodları + scripts/tools Python yardımcıları
-shaders/            # Sualtı, kostik, su yüzeyi, balık/yosun ve kokpit shader'ları
-tests/              # Headless doğrulama ve QGC/BlueOS bağlantı testleri
-tools/blender/      # 3D araç ve ortamları üreten Python betikleri (çıktılar gitignore'dadır)
+sample_cad/         # Test ve demo için örnek CAD dosyaları (.step, .3mf, .stl, .obj)
+scenes/             # Godot sahne dosyaları (main_menu_scene, workshop_scene, dive_scene, main)
+scripts/            # GDScript çekirdek kodları (fizik, USV, açık deniz, CAD, UI, ağ) + scripts/tools Python yardımcıları
+shaders/            # Sualtı, kostik, su yüzeyi, blueprint, balık/yosun ve kokpit shader'ları
+tests/              # Headless doğrulama, canlı alt sistem ve QGC/BlueOS bağlantı testleri
+tools/blender/      # 3D araç, USV, açık deniz, Keşif ve refit modellerini üreten Python betikleri
 ```
 
 ---

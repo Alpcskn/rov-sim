@@ -34,6 +34,7 @@ var _auto_bal_chk: CheckBox
 
 # Right panel widgets (Equipment Kits, Detachable 3D Modules, Lights & Lower-Skid Ballast Mounting)
 var _gripper_opt: OptionButton
+var _mount_hint: Label
 var _led_count_lbl: Label
 var _led_mount_opt: OptionButton
 var _aux_cam_chk: CheckBox
@@ -83,10 +84,12 @@ func _build_ui() -> void:
 	# LEFT PANEL: Enclosure, Tether, Cuttable Foam Blocks & Live Balance Summary
 	var left_panel := PanelContainer.new()
 	left_panel.set_anchors_preset(Control.PRESET_LEFT_WIDE)
-	left_panel.offset_top = 54.0
+	left_panel.offset_top = 56.0
 	left_panel.offset_bottom = -28.0
-	left_panel.offset_right = 370.0
-	CockpitTheme.style_cockpit_glass(left_panel, "neutral", 8)
+	left_panel.offset_left = 10.0
+	left_panel.offset_right = 374.0
+	CockpitTheme.style_cockpit_glass(left_panel, "cyan", 8)
+	CockpitTheme.attach_corner_frame(left_panel, Color(0.34, 0.84, 0.97, 0.68), 10.0, 1.6)
 	add_child(left_panel)
 
 	var lscroll := ScrollContainer.new()
@@ -105,9 +108,10 @@ func _build_ui() -> void:
 	_enclosure_opt.add_item("3\" Akrilik Tüp (1.42L İç Hava | 100m)", 0)
 	_enclosure_opt.add_item("4\" Akrilik Tüp (2.43L İç Hava | 100m)", 1)
 	_enclosure_opt.add_item("4\" Alüminyum 6061 Tüp (2.43L | 300m | Soğutmalı)", 2)
+	_enclosure_opt.add_item("ATLAS Derin Su (400 m)", 3)
 	_enclosure_opt.item_selected.connect(func(idx: int):
 		if _suppress or _config == null: return
-		var keys := ["acrylic_3in", "acrylic_4in", "aluminum_4in"]
+		var keys := ["acrylic_3in", "acrylic_4in", "aluminum_4in", "atlas_400"]
 		var k: String = keys[clampi(idx, 0, keys.size() - 1)]
 		_config.enclosure = (HydrostaticAssemblySolver.ENCLOSURE_PRESETS[k] as Dictionary).duplicate(true)
 		_recompute_and_notify()
@@ -115,13 +119,12 @@ func _build_ui() -> void:
 	lv.add_child(_enclosure_opt)
 
 	_tether_opt = OptionButton.new()
-	_tether_opt.add_item("Kablo: Nötr Yoğunluklu (+0 g/m Standart)", 0)
-	_tether_opt.add_item("Kablo: Yüzer Sarı Tether (+8 g/m Kıç Kaldırır)", 1)
-	_tether_opt.add_item("Kablo: Ağır Zırhlı Kablo (-18 g/m Kıç Çeker)", 2)
+	for kind in TetherSim.CABLES:
+		_tether_opt.add_item("Kablo  /  " + TetherSim.cable_label(kind))
+		_tether_opt.set_item_metadata(_tether_opt.item_count - 1, kind)
 	_tether_opt.item_selected.connect(func(idx: int):
 		if _suppress or _config == null: return
-		var tmap := ["neutral", "floating_yellow", "armored_heavy"]
-		_config.tether_type = tmap[clampi(idx, 0, tmap.size() - 1)]
+		_config.tether_type = str(_tether_opt.get_item_metadata(idx))
 		balance_changed.emit()
 	)
 	_tether_opt.visible = not TetherSim.TETHER_SUSPENDED
@@ -133,9 +136,10 @@ func _build_ui() -> void:
 	_foam_grade_opt.add_item("Ekonomik EPS Köpük (120 kg/m³ | 30m Sıkışır)", 0)
 	_foam_grade_opt.add_item("Epoksi Mikrobalon (380 kg/m³ | 100m)", 1)
 	_foam_grade_opt.add_item("Derin Deniz Sentetik (480 kg/m³ | 300m BlueROV2)", 2)
+	_foam_grade_opt.add_item("ATLAS Sentetik (480 kg/m³ | 400 m)", 3)
 	_foam_grade_opt.item_selected.connect(func(idx: int):
 		if _suppress or _config == null: return
-		var gmap := ["eps_30m", "epoxy_100m", "syntactic_300m"]
+		var gmap := ["eps_30m", "epoxy_100m", "syntactic_300m", "syntactic_400m"]
 		var gid: String = gmap[clampi(idx, 0, gmap.size() - 1)]
 		var gspec: Dictionary = HydrostaticAssemblySolver.FOAM_GRADES[gid] as Dictionary
 		for fb in _config.foam_blocks:
@@ -176,8 +180,20 @@ func _build_ui() -> void:
 	btn_add_foam.pressed.connect(func():
 		if _config == null: return
 		var idx_n: int = _config.foam_blocks.size() + 1
+		var gmap := ["eps_30m", "epoxy_100m", "syntactic_300m", "syntactic_400m"]
+		var sel_gi: int = clampi(_foam_grade_opt.selected if _foam_grade_opt != null else 2, 0, gmap.size() - 1)
+		var gid: String = gmap[sel_gi]
+		var block_sz := Vector3(0.13, 0.055, 0.11)
+		var deck_y: float = 0.095
+		if _config.has_meta("cad_deck_top_y"):
+			deck_y = float(_config.get_meta("cad_deck_top_y"))
+		elif not _config.cad_file_path.is_empty():
+			deck_y = _config.hull_size_hint.y * 0.45
+		elif _config.hull_size_hint.y > 0.05:
+			deck_y = _config.hull_size_hint.y * 0.40
+		var foam_y: float = deck_y - 0.002 + block_sz.y * 0.5
 		_config.foam_blocks.append(HydrostaticAssemblySolver.make_foam_block(
-			"foam_c%d" % idx_n, "Ek Köpük #%d" % idx_n, Vector3(0.0, 0.115, 0.0), Vector3(0.13, 0.055, 0.11)
+			"foam_c%d" % idx_n, "Ek Köpük #%d" % idx_n, Vector3(0.0, foam_y, 0.0), block_sz, gid
 		))
 		_selected_foam_idx = _config.foam_blocks.size() - 1
 		_recompute_and_notify()
@@ -309,10 +325,12 @@ func _build_ui() -> void:
 	# RIGHT PANEL: Detachable 3D Equipment & Lower-Skid Free Ballast Mounting
 	var right_panel := PanelContainer.new()
 	right_panel.set_anchors_preset(Control.PRESET_RIGHT_WIDE)
-	right_panel.offset_top = 54.0
+	right_panel.offset_top = 56.0
 	right_panel.offset_bottom = -28.0
-	right_panel.offset_left = -380.0
-	CockpitTheme.style_cockpit_glass(right_panel, "red", 8)
+	right_panel.offset_left = -384.0
+	right_panel.offset_right = -10.0
+	CockpitTheme.style_cockpit_glass(right_panel, "cyan", 8)
+	CockpitTheme.attach_corner_frame(right_panel, Color(0.34, 0.84, 0.97, 0.68), 10.0, 1.6)
 	add_child(right_panel)
 
 	var rscroll := ScrollContainer.new()
@@ -393,6 +411,11 @@ func _build_ui() -> void:
 	)
 	add_child(_slot_conflict_dlg)
 
+	_mount_hint = Label.new()
+	_mount_hint.text = "Sabit kamera ve ek ışıklar için atölyede Yerleşim sekmesini kullan."
+	_mount_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_mount_hint.add_theme_font_size_override("font_size", 12)
+	rv.add_child(_mount_hint)
 	var led_row := HBoxContainer.new()
 	led_row.add_theme_constant_override("separation", 4)
 	rv.add_child(led_row)
@@ -610,6 +633,10 @@ func _add_acc_chk(parent: Control, text_s: String, key_s: String) -> CheckBox:
 	chk.toggled.connect(func(v: bool):
 		if _suppress or _config == null: return
 		_config.accessories[key_s] = v
+		if not v:
+			var mounts: Dictionary = _config.accessories.get("mount_layout", {}).duplicate(true)
+			if mounts.erase(key_s.trim_prefix("has_")):
+				_config.apply_mount_layout(mounts)
 		_recompute_and_notify(true)
 	)
 	parent.add_child(chk)
@@ -634,7 +661,10 @@ func center_all_foam_blocks() -> void:
 	if _config == null:
 		return
 	for fb in _config.foam_blocks:
-		fb["position"] = [0.0, 0.0, 0.0]
+		var pos_arr: Array = fb.get("position", [0.0, 0.10, 0.0])
+		var keep_y: float = float(pos_arr[1]) if pos_arr.size() >= 2 else 0.10
+		var keep_z: float = float(pos_arr[2]) if pos_arr.size() >= 3 else 0.0
+		fb["position"] = [0.0, keep_y, keep_z]
 	_recompute_and_notify()
 
 
@@ -721,12 +751,13 @@ func refresh_all() -> void:
 	_suppress = true
 
 	var eid: String = str(_config.enclosure.get("id", "acrylic_4in"))
-	_enclosure_opt.select(0 if eid == "acrylic_3in" else (2 if eid == "aluminum_4in" else 1))
-	_tether_opt.select(1 if _config.tether_type == "floating_yellow" else (2 if _config.tether_type == "armored_heavy" else 0))
+	_enclosure_opt.set_item_disabled(3, _config.variant_id != "atlas8")
+	_enclosure_opt.select(3 if eid == "atlas_400" else (0 if eid == "acrylic_3in" else (2 if eid == "aluminum_4in" else 1)))
+	_tether_opt.select(maxi(0, TetherSim.CABLES.keys().find(_config.tether_type)))
 
 	if not _config.foam_blocks.is_empty():
 		var gr0: String = str(_config.foam_blocks[0].get("grade", "syntactic_300m"))
-		_foam_grade_opt.select(0 if gr0 == "eps_30m" else (1 if gr0 == "epoxy_100m" else 2))
+		_foam_grade_opt.select(3 if gr0 == "syntactic_400m" else (0 if gr0 == "eps_30m" else (1 if gr0 == "epoxy_100m" else 2)))
 
 	_foam_list.clear()
 	for i in range(_config.foam_blocks.size()):
@@ -754,11 +785,17 @@ func refresh_all() -> void:
 
 	# Disable physically unsupported accessory slots on compact built-in Blender ROVs (e.g. MANTIS-4, ENGIN-X)
 	var is_builtin_slot_check: bool = _config.cad_file_path.is_empty() and ROVAssetLoader.has_builtin_glb(_config.variant_id)
+	_mount_hint.visible = is_builtin_slot_check
+	_led_count_lbl.get_parent().visible = not is_builtin_slot_check
+	_led_mount_opt.visible = not is_builtin_slot_check
+	_aux_cam_chk.visible = not is_builtin_slot_check
+	_aux_preset_opt.visible = not is_builtin_slot_check
+	var mounted: Dictionary = _config.accessories.get("mount_layout", {})
 	var vid_s: String = _config.variant_id
-	_chk_sonar.disabled = is_builtin_slot_check and not ROVAssetLoader.variant_has_slot(vid_s, "Slot_Ping360")
-	_chk_altimeter.disabled = is_builtin_slot_check and not ROVAssetLoader.variant_has_slot(vid_s, "Slot_Ping1D")
+	_chk_sonar.disabled = is_builtin_slot_check and not mounted.has("sonar") and not ROVAssetLoader.variant_has_slot(vid_s, "Slot_Ping360")
+	_chk_altimeter.disabled = is_builtin_slot_check and not mounted.has("altimeter") and not ROVAssetLoader.variant_has_slot(vid_s, "Slot_Ping1D")
 	_chk_dvl.disabled = is_builtin_slot_check and not ROVAssetLoader.variant_has_slot(vid_s, "Slot_DVL")
-	_chk_lasers.disabled = is_builtin_slot_check and not ROVAssetLoader.variant_has_slot(vid_s, "Slot_ScalingLasers")
+	_chk_lasers.disabled = is_builtin_slot_check and not mounted.has("lasers") and not ROVAssetLoader.variant_has_slot(vid_s, "Slot_ScalingLasers")
 	_chk_extra_batt.disabled = is_builtin_slot_check and not ROVAssetLoader.variant_has_slot(vid_s, "Slot_AuxBattery")
 	var has_front: bool = not is_builtin_slot_check or ROVAssetLoader.variant_has_slot(vid_s, "Slot_FrontTool")
 	for fi in [1, 2, 3, 4, 5]:

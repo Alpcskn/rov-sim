@@ -90,7 +90,14 @@ func on_tool_pressed(rov: ROVVehicle, world: UnderwaterWorld, hazards: HazardsMa
 		if hs.is_empty():
 			_push_status("Kaldırma Balonu: Yakında ağır yük (16–19 kg) yok!")
 			return status_banner
+		if hs["blocked"]:
+			hs["tow"] = true
+			_push_status("Yatay çekiş: [F] basılıyken yavaşça açık alana ilerle.")
+			return status_banner
 		if not bool(hs["bag_attached"]):
+			if not hazards.bag_has_room(hs):
+				_push_status("Balon için yer yok. Yükün üstünü boşalt.")
+				return status_banner
 			hs["bag_attached"] = true
 			var bm: Node3D = hs["bag_mesh"] as Node3D
 			if is_instance_valid(bm):
@@ -100,10 +107,12 @@ func on_tool_pressed(rov: ROVVehicle, world: UnderwaterWorld, hazards: HazardsMa
 		return "Şişiriliyor..."
 
 	elif active_tool == ToolType.ROPE_CUTTER and hazards != null:
+		var fouled_before: PackedByteArray = rov.damage.thruster_fouled.duplicate()
 		var freed_p: int = rov.damage.clear_net_fouling()
 		if freed_p > 0:
 			for i in range(rov.config.thrusters.size()):
-				if rov.damage.get_thruster_efficiency(i) > 0.10:
+				var was_fouled: bool = (i < fouled_before.size() and fouled_before[i] == 1)
+				if was_fouled and rov.damage.get_thruster_efficiency(i) > 0.10 and not rov.damage.is_esc_burned(i):
 					rov.config.thrusters[i]["failed"] = false
 			rov.mixer.rebuild(rov.config)
 		var cut_msg: String = hazards.cut_nearest_net(rov.global_position, 2.8)
@@ -134,6 +143,10 @@ func step_tool(dt: float, is_held: bool, rov: ROVVehicle, world: UnderwaterWorld
 			status_banner = ""
 	live_prompt = ""
 	action_progress = 0.0
+	if hazards != null:
+		for load_data in hazards.heavy_salvage:
+			if load_data["tow"] and (not is_held or active_tool != ToolType.LIFT_BAG or rov == null or rov.is_tools_locked_by_bms() or rov.global_position.distance_to(load_data["node"].global_position) > 2.2):
+				load_data["tow"] = false
 	if rov == null or world == null:
 		return
 	if rov.is_tools_locked_by_bms():
@@ -149,6 +162,9 @@ func step_tool(dt: float, is_held: bool, rov: ROVVehicle, world: UnderwaterWorld
 	elif active_tool == ToolType.LIFT_BAG and hazards != null:
 		var hs: Dictionary = hazards.get_nearest_salvage(rov.global_position, 2.2)
 		if not hs.is_empty():
+			if hs["blocked"]:
+				live_prompt = "Yük engelde · [F] basılı tutarak yana çek"
+				return
 			var bm: Node3D = hs["bag_mesh"] as Node3D
 			var bag_ap: AnimationPlayer = hs.get("bag_anim_player") as AnimationPlayer
 			var bub: GPUParticles3D = hs["bubbles"] as GPUParticles3D
@@ -157,6 +173,10 @@ func step_tool(dt: float, is_held: bool, rov: ROVVehicle, world: UnderwaterWorld
 			else:
 				var pct: float = float(hs["inflate_pct"])
 				if is_held:
+					if not hazards.bag_has_room(hs):
+						live_prompt = "Şişirme durdu · Yükün üstünü boşalt"
+						bub.emitting = false
+						return
 					pct = minf(1.0, pct + dt / 2.2)
 					hs["inflate_pct"] = pct
 					if bag_ap != null and is_instance_valid(bag_ap) and bag_ap.has_animation("inflate"):
@@ -175,7 +195,7 @@ func step_tool(dt: float, is_held: bool, rov: ROVVehicle, world: UnderwaterWorld
 						hs["floating"] = true
 						if bag_ap != null and is_instance_valid(bag_ap) and bag_ap.has_animation("float_sway"):
 							bag_ap.play("float_sway")
-						_push_status("🎈 BALON ŞİŞTİ (+22 kgf)! %s yüzeye fırlıyor!" % str(hs["label"]))
+						_push_status("🎈 BALON ŞİŞTİ (+22 kgf)! %s yükseliyor." % str(hs["label"]))
 				else:
 					if is_instance_valid(bub):
 						bub.emitting = false

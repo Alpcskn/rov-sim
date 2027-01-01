@@ -19,6 +19,11 @@ enum EnvironmentProfile {
 	TEST_POOL = 4,
 }
 
+const OpenOceanStreamerScript := preload("res://scripts/world/open_ocean_streamer.gd")
+const OpenOceanMissionDirectorScript := preload("res://scripts/world/open_ocean_missions.gd")
+const OpenOceanLandmarksScript := preload("res://scripts/world/open_ocean_landmarks.gd")
+const WeatherTimeSystemScript := preload("res://scripts/world/weather_time_system.gd")
+
 const DIVE_SITES: Array[Dictionary] = [
 	{
 		"id": "baslangic",
@@ -64,11 +69,78 @@ const DIVE_SITES: Array[Dictionary] = [
 		"water_subdiv": Vector2i(48, 48),
 		"max_tether_m": 390.0,
 	},
+	{
+		"id": "fener_burnu", "short_name": "Fener Burnu", "title": "Fener Burnu — Kıyı ankrajları",
+		"subtitle": "240×210 m · 8–17 m · 9 fotoğraf · 3 kutu", "default_profile": EnvironmentProfile.COASTAL_REEF,
+		"water_size": Vector2(240, 210), "water_pos": Vector3(0, 0, -30),
+		"water_subdiv": Vector2i(72, 64), "max_tether_m": 235.0,
+	},
+	{
+		"id": "sedef_batigi", "short_name": "Sedef Batığı", "title": "Sedef Batığı — Servis gemisi",
+		"subtitle": "240×210 m · 14–28 m · 9 fotoğraf · 3 kutu", "default_profile": EnvironmentProfile.OPEN_SEA,
+		"water_size": Vector2(240, 210), "water_pos": Vector3(0, 0, -30),
+		"water_subdiv": Vector2i(72, 64), "max_tether_m": 235.0,
+	},
+	{
+		"id": "poyraz", "short_name": "Poyraz Enerji Sahası", "title": "Poyraz Enerji Sahası — Türbin kazıkları",
+		"subtitle": "240×210 m · 17–29 m · 9 fotoğraf · 3 kutu", "default_profile": EnvironmentProfile.OPEN_SEA,
+		"water_size": Vector2(240, 210), "water_pos": Vector3(0, 0, -30),
+		"water_subdiv": Vector2i(72, 64), "max_tether_m": 235.0,
+	},
+	{
+		"id": "ag_koyu", "short_name": "Ağ Koyu", "title": "Ağ Koyu — Yüzer kafesler",
+		"subtitle": "240×210 m · 10–17 m · 9 fotoğraf · 3 kutu", "default_profile": EnvironmentProfile.COASTAL_REEF,
+		"water_size": Vector2(240, 210), "water_pos": Vector3(0, 0, -30),
+		"water_subdiv": Vector2i(72, 64), "max_tether_m": 235.0,
+	},
+	{
+		"id": "mermer_gecidi", "short_name": "Mermer Geçidi", "title": "Mermer Geçidi — Batık kemerler",
+		"subtitle": "240×210 m · 9–20 m · 9 fotoğraf · 3 kutu", "default_profile": EnvironmentProfile.COASTAL_REEF,
+		"water_size": Vector2(240, 210), "water_pos": Vector3(0, 0, -30),
+		"water_subdiv": Vector2i(72, 64), "max_tether_m": 235.0,
+	},
+	{
+		"id": "bazalt", "short_name": "Bazalt Bahçesi", "title": "Bazalt Bahçesi — Gece istasyonu",
+		"subtitle": "240×210 m · 28–52 m · 9 fotoğraf · 3 kutu", "default_profile": EnvironmentProfile.NIGHT_DIVE,
+		"water_size": Vector2(240, 210), "water_pos": Vector3(0, 0, -30),
+		"water_subdiv": Vector2i(72, 64), "max_tether_m": 235.0,
+	},
+	{
+		"id": "sogut_koprusu", "short_name": "Söğüt Köprüsü", "title": "Söğüt Köprüsü — Nehir geçişi",
+		"subtitle": "240×210 m · 7–15 m · 9 fotoğraf · 3 kutu", "default_profile": EnvironmentProfile.TURBID_LAKE,
+		"water_size": Vector2(240, 210), "water_pos": Vector3(0, 0, -30),
+		"water_subdiv": Vector2i(72, 64), "max_tether_m": 235.0,
+	},
+	{
+		"id": "acik_deniz_kemi",
+		"short_name": "Açık Deniz (USV)",
+		"title": "Açık Deniz — Su Üstü Operasyonu (Sonsuz Dünya)",
+		"subtitle": "♾ Sonsuz Okyanus · Su Üstü Aracıyla İntikal (Kemi / BlueBoat) · Rastgele Görevler · 16–48 m",
+		"default_profile": EnvironmentProfile.OPEN_SEA,
+		"water_size": Vector2(640.0, 640.0),
+		"water_pos": Vector3(0.0, 0.0, 0.0),
+		"water_subdiv": Vector2i(128, 128),
+		"max_tether_m": 50.0,
+		"usv_enabled": true,
+		"kemi_enabled": true,
+	},
 ]
 
+const BASKET_DROP_RADIUS_M: float = 1.65
+
 static var active_dive_site_id: String = "baslangic"
+static var active_open_ocean_seed: int = 42026
+static var active_open_ocean_origin_xz: Vector2 = Vector2.ZERO
+# Cached one-metre grid used by vehicle, tether and instruments.
+static var _survey_heights := {}
+static var _survey_profile := ""
 
 var dive_site_id: String = "baslangic"
+var open_ocean_streamer: Node3D = null
+var open_ocean_missions: Node3D = null
+var open_ocean_landmarks: Node3D = null
+var weather_time_sys: Node3D = null
+var _last_weather_state: Dictionary = {}
 var is_using_glb: bool = false
 var has_blackbox: bool = true
 var spawn_pos_world: Vector3 = Vector3(0.0, -2.2, 1.2)
@@ -86,6 +158,7 @@ var sun_light: DirectionalLight3D
 var bounce_light: DirectionalLight3D
 var water_surface_mesh: MeshInstance3D
 var _water_plane_mesh: PlaneMesh = null
+var _water_ocean_lod_mesh: ArrayMesh = null
 var _sky_mat: ShaderMaterial = null
 var _water_mat: ShaderMaterial
 var _seabed_mat: ShaderMaterial
@@ -111,10 +184,14 @@ var world_markers_enabled: bool = true
 var _border_root: Node3D = null
 var _border_mat: ShaderMaterial = null
 var _dock_ring_mesh: MeshInstance3D = null
+var _world_marker_nodes: Array[Node3D] = []
+var _jacket_rig_node: Node3D = null
+var _jacket_rig_pos: Vector3 = Vector3(-7.5, -18.0, -32.0)
 
 var interactables: Array[Node3D] = []
 var recovery_basket_pos: Vector3 = Vector3(2.6, -7.42, -3.2)
 var recovered_items: Array[String] = []
+var recovered_item_ids: Array[String] = []
 var blackbox_pos: Vector3 = Vector3(2.4, -29.8, -45.5)
 var sealed_valves_count: int = 0
 var wave_amplitude_m: float = 0.14
@@ -134,6 +211,14 @@ static func get_dive_site_meta(site_id: String) -> Dictionary:
 		if str(entry["id"]) == site_id:
 			return entry
 	return DIVE_SITES[0]
+
+
+static func is_usv_site(site_id: String) -> bool:
+	return site_id == "acik_deniz_kemi"
+
+
+static func is_kemi_site(site_id: String) -> bool:
+	return site_id == "acik_deniz_kemi"
 
 
 func get_spawn_pos() -> Vector3:
@@ -171,6 +256,25 @@ func load_dive_site(site_id: String) -> bool:
 	if found_meta.is_empty():
 		return false
 
+	# Cleanly tear down infinite open-ocean modules before removing site root
+	if open_ocean_missions != null and is_instance_valid(open_ocean_missions):
+		if open_ocean_missions.has_method("clear_all"):
+			open_ocean_missions.call("clear_all")
+	open_ocean_missions = null
+	if open_ocean_landmarks != null and is_instance_valid(open_ocean_landmarks):
+		if open_ocean_landmarks.has_method("clear_all"):
+			open_ocean_landmarks.call("clear_all")
+	open_ocean_landmarks = null
+	weather_time_sys = null
+	_last_weather_state = {}
+	if open_ocean_streamer != null and is_instance_valid(open_ocean_streamer):
+		if open_ocean_streamer.has_method("clear_all"):
+			open_ocean_streamer.call("clear_all")
+	open_ocean_streamer = null
+	active_open_ocean_origin_xz = Vector2.ZERO
+	if _god_rays_root != null and is_instance_valid(_god_rays_root):
+		_god_rays_root.position = Vector3.ZERO
+
 	# Ensure previously picked-up / dropped interactables are freed cleanly even if reparented to ROV or self
 	for it in interactables:
 		if is_instance_valid(it):
@@ -194,6 +298,10 @@ func load_dive_site(site_id: String) -> bool:
 	_fish_schools.clear()
 	launch_rig_rids.clear()
 	recovered_items.clear()
+	recovered_item_ids.clear()
+	_world_marker_nodes.clear()
+	_jacket_rig_node = null
+	_jacket_rig_pos = Vector3(-7.5, get_baslangic_seabed_height(-7.5, -32.0) + 7.0, -32.0)
 	site_inspection_targets.clear()
 	drop_zone_positions.clear()
 	line_waypoints.clear()
@@ -228,21 +336,32 @@ func load_dive_site(site_id: String) -> bool:
 		_water_plane_mesh.size = wsize
 		_water_plane_mesh.subdivide_width = wsub.x
 		_water_plane_mesh.subdivide_depth = wsub.y
-		water_surface_mesh.position = wpos
+		if site_id == "acik_deniz_kemi":
+			if _water_ocean_lod_mesh == null:
+				_water_ocean_lod_mesh = build_ocean_lod_mesh()
+			water_surface_mesh.mesh = _water_ocean_lod_mesh
+			water_surface_mesh.position = Vector3.ZERO
+			water_surface_mesh.extra_cull_margin = 6.0
+		else:
+			water_surface_mesh.mesh = _water_plane_mesh
+			water_surface_mesh.position = wpos
+			water_surface_mesh.extra_cull_margin = 2.0
 
 	if marine_snow != null:
 		marine_snow.visible = (site_id != "havuz")
 
-	var glb_res: Dictionary = EnvironmentAssetLoader.load_site_glb(site_id)
-	if bool(glb_res.get("ok", false)) and glb_res.get("node") is Node3D:
-		_site_glb_root = glb_res["node"] as Node3D
-		_site_root.add_child(_site_glb_root)
-		var rids_v: Variant = glb_res.get("launch_rig_rids", [])
-		if rids_v is Array:
-			for r in rids_v:
-				if r is RID:
-					launch_rig_rids.append(r as RID)
-		is_using_glb = true
+	if site_id != "acik_deniz_kemi":
+		var glb_res: Dictionary = EnvironmentAssetLoader.load_site_glb(site_id)
+		if bool(glb_res.get("ok", false)) and glb_res.get("node") is Node3D:
+			_site_glb_root = glb_res["node"] as Node3D
+			_site_root.add_child(_site_glb_root)
+			_tag_glb_helper_markers(_site_glb_root)
+			var rids_v: Variant = glb_res.get("launch_rig_rids", [])
+			if rids_v is Array:
+				for r in rids_v:
+					if r is RID:
+						launch_rig_rids.append(r as RID)
+			is_using_glb = true
 
 	if site_id == "baslangic":
 		_build_site_baslangic(mf)
@@ -252,13 +371,54 @@ func load_dive_site(site_id: String) -> bool:
 		_build_site_baraj_dalisi(mf)
 	elif site_id == "abisal_cukur":
 		_build_site_abisal_cukur(mf)
+	elif site_id == "acik_deniz_kemi":
+		_build_site_acik_deniz_kemi(mf)
+	elif mf.has("bed") and is_using_glb:
+		_build_expedition_site(mf, int(found_meta["default_profile"]))
+	else:
+		push_error("Eksik dalış sahası: " + site_id)
+		return false
 
-	# Configure Dock Zone (fallback to tms_dock / spawn_rov) & 4x 4m Border Walls + Safety Floor
-	_setup_dock_zone(mf)
-	_build_world_border_walls(mf)
+	# Configure Dock Zone & 4x 4m Border Walls + Safety Floor (skipped for infinite open ocean!)
+	if site_id == "acik_deniz_kemi":
+		dock_zone_pos = spawn_pos_world
+		dock_zone_radius = 6.0
+		_dock_ring_mesh = null
+		_border_root = null
+		_border_mat = null
+		world_border_bounds = AABB()
+	else:
+		_setup_dock_zone(mf)
+		_build_world_border_walls(mf)
 	set_world_markers_enabled(world_markers_enabled)
 
 	return true
+
+
+func _build_expedition_site(mf: Dictionary, profile: int) -> void:
+	spawn_pos_world = _vec3_from_arr(mf["spawn_rov"], Vector3(0,-3,7))
+	spawn_yaw_deg = 0.0
+	tether_anchor_world = _vec3_from_arr(mf["tether_anchor"], Vector3(0,-0.45,10))
+	tms_dock_pos = _vec3_from_arr(mf["dock_zone"]["pos"], spawn_pos_world)
+	maintenance_pos_world = tms_dock_pos
+	catamaran_service_pos = spawn_pos_world
+	has_blackbox = false
+	recovery_basket_pos = Vector3(1.36, float(mf.bed) + .405, 8)
+	drop_zone_positions = [recovery_basket_pos]
+	for bay in mf.get("sample_bays", []):
+		var pos := _vec3_from_arr(bay.pos, spawn_pos_world)
+		_spawn_grabbable_prop(bay.label, pos, 0.62, Color("ed8816"), true, "recorder_%02d" % (interactables.size()+1))
+	_load_manifest_inspection_targets(mf)
+	_spawn_manifest_lamps(mf, Color(0.47,0.89,1.0) if profile == EnvironmentProfile.NIGHT_DIVE else Color(1.0,0.82,0.58), 2.3, 6.5)
+	if hazards != null:
+		hazards.build_for_site(dive_site_id, true, [])
+	if current_field != null:
+		current_field.apply_beaufort_preset(OceanCurrentField.BeaufortPreset.POOL_B0)
+		current_field.base_speed_mps = 0.15 if profile == EnvironmentProfile.TURBID_LAKE else 0.065
+		current_field.wave_height_m = 0.12
+		current_field.turbidity = 0.45 if profile == EnvironmentProfile.TURBID_LAKE else 0.12
+	wave_amplitude_m = 0.12
+	set_environment_profile(profile)
 
 
 func _setup_dock_zone(mf: Dictionary) -> void:
@@ -285,6 +445,9 @@ func _setup_dock_zone(mf: Dictionary) -> void:
 	tor.rings = 32
 	_dock_ring_mesh.mesh = tor
 	_dock_ring_mesh.position = dock_zone_pos
+	if mf.has("bed"):
+		# Display the horizontal footprint just above the mat, below the pilot's line of sight.
+		_dock_ring_mesh.position.y = float(mf["bed"]) + 0.24
 	var dmat := StandardMaterial3D.new()
 	dmat.albedo_color = Color(0.18, 0.92, 0.56, 0.34)
 	dmat.emission_enabled = true
@@ -295,6 +458,7 @@ func _setup_dock_zone(mf: Dictionary) -> void:
 	_dock_ring_mesh.material_override = dmat
 	_dock_ring_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_add_site_child(_dock_ring_mesh)
+	_register_world_marker(_dock_ring_mesh)
 
 
 func _build_world_border_walls(mf: Dictionary) -> void:
@@ -369,16 +533,46 @@ func _build_world_border_walls(mf: Dictionary) -> void:
 		_border_root.add_child(mi)
 
 
+func _register_world_marker(node: Node3D) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	if not node.is_in_group("world_markers"):
+		node.add_to_group("world_markers")
+	if not _world_marker_nodes.has(node):
+		_world_marker_nodes.append(node)
+	node.visible = world_markers_enabled
+
+
+func _tag_glb_helper_markers(root: Node) -> void:
+	if root == null:
+		return
+	var stack: Array[Node] = [root]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		var nm: String = String(n.name)
+		if n is Node3D and (nm.contains("Helper") or nm.contains("ZoneRing") or nm.contains("GuideArrow") or nm.contains("HoopArrow") or nm.contains("StationBeacon")):
+			_register_world_marker(n as Node3D)
+		for ch in n.get_children():
+			stack.append(ch)
+
+
 func is_in_dock_zone(world_pos: Vector3) -> bool:
-	return world_pos.distance_to(dock_zone_pos) <= dock_zone_radius or world_pos.distance_to(spawn_pos_world) <= 2.6 or is_in_maintenance_zone(world_pos)
+	return is_in_maintenance_zone(world_pos)
 
 
 func set_world_markers_enabled(enabled: bool) -> void:
 	world_markers_enabled = enabled
+	for mn in _world_marker_nodes:
+		if is_instance_valid(mn):
+			mn.visible = enabled
 	if _dock_ring_mesh != null and is_instance_valid(_dock_ring_mesh):
 		_dock_ring_mesh.visible = enabled
 	if deep_station_marker != null and is_instance_valid(deep_station_marker):
 		deep_station_marker.visible = enabled
+	if is_inside_tree() and get_tree() != null:
+		for g_node in get_tree().get_nodes_in_group("world_markers"):
+			if g_node is Node3D and is_ancestor_of(g_node):
+				(g_node as Node3D).visible = enabled
 
 
 func _vec3_from_arr(v: Variant, fallback: Vector3) -> Vector3:
@@ -509,6 +703,16 @@ func _setup_baslangic_glb_dynamics(mf: Dictionary = {}) -> void:
 	smat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	deep_station_marker.material_override = smat
 	_add_site_child(deep_station_marker)
+	_register_world_marker(deep_station_marker)
+
+	# Locate GLB jacket rig dynamically for Karman vortex wake calculation
+	_jacket_rig_node = EnvironmentAssetLoader.find_exact(_site_glb_root, "Zone4_OffshoreJacketRig")
+	if _jacket_rig_node == null:
+		_jacket_rig_node = EnvironmentAssetLoader.find_contains(_site_glb_root, "JacketRig")
+	if _jacket_rig_node != null:
+		_jacket_rig_pos = _jacket_rig_node.position + Vector3(0.0, 7.0, 0.0)
+	else:
+		_jacket_rig_pos = Vector3(-7.5, get_baslangic_seabed_height(-7.5, -32.0) + 7.0, -32.0)
 
 	# 4) Hydrothermal vent plumes + glow lights (GLB provides rock chimneys)
 	_spawn_baslangic_vent_plumes()
@@ -541,7 +745,7 @@ func _setup_baslangic_glb_dynamics(mf: Dictionary = {}) -> void:
 	var s_rf: Vector3 = _vec3_from_arr(sp_d.get("sample_reef", []), Vector3(9.0, get_baslangic_seabed_height(9.0, -11.0) + 0.18, -11.0))
 	_spawn_grabbable_prop("Eğitim Numunesi", s_tr, 0.48, Color(0.12, 0.96, 0.46), false)
 	_spawn_grabbable_prop("Resif Çekirdek Numunesi", s_rf, 0.65, Color(0.18, 0.92, 0.38), false)
-	_spawn_grabbable_prop("Uçuş Kara Kutusu (Blackbox)", blackbox_pos, 1.25, Color(0.98, 0.18, 0.14), true)
+	_spawn_grabbable_prop("Uçuş Kara Kutusu (Blackbox)", blackbox_pos, 1.25, Color(0.98, 0.18, 0.14), true, "blackbox_main")
 
 	# 8) Manifest beacon lights + key accents (rig summit, shipwreck bridge)
 	_spawn_manifest_lamps(mf, Color(0.92, 0.96, 0.98), 1.8, 12.0)
@@ -623,14 +827,20 @@ func _build_site_havuz(mf: Dictionary) -> void:
 	set_environment_profile(EnvironmentProfile.TEST_POOL)
 
 
+const RecoveryPayload := preload("res://scripts/physics/recovery_payload.gd")
+
+
 func _spawn_pool_sample_prop(label_txt: String, pos: Vector3, col: Color, is_box: bool) -> void:
-	var item := StaticBody3D.new()
+	var item := RecoveryPayload.new()
 	item.name = label_txt.replace(" ", "_").replace("#", "")
 	item.position = pos
 
 	var col_shape := CollisionShape3D.new()
 	var bshape := BoxShape3D.new()
-	bshape.size = Vector3(0.16, 0.22, 0.16)
+	item.handle = Vector3(0, 0.125, 0)
+	var bottom := 0.055 if is_box else 0.07
+	bshape.size = Vector3(0.11, 0.137 + bottom, 0.11)
+	col_shape.position.y = (0.137 - bottom) * 0.5
 	col_shape.shape = bshape
 	item.add_child(col_shape)
 
@@ -671,6 +881,7 @@ func _spawn_pool_sample_prop(label_txt: String, pos: Vector3, col: Color, is_box
 	item.add_child(tbar)
 
 	item.set_meta("kind", "grabbable")
+	item.set_meta("item_id", "")
 	item.set_meta("label", label_txt)
 	item.set_meta("submerged_mass_kg", 0.90)
 	item.set_meta("spawn_pos", pos)
@@ -793,7 +1004,7 @@ func _build_site_abisal_cukur(mf: Dictionary) -> void:
 
 	var sp_d: Dictionary = mf.get("interactable_spawns", {}) if mf.get("interactable_spawns") is Dictionary else {}
 	blackbox_pos = _vec3_from_arr(sp_d.get("blackbox_340m", []), Vector3(-2.2, -344.55, -54.5))
-	_spawn_grabbable_prop("Abisal Kara Kutu (344 m)", blackbox_pos, 1.45, Color(0.98, 0.22, 0.14), true)
+	_spawn_grabbable_prop("Abisal Kara Kutu (344 m)", blackbox_pos, 1.45, Color(0.98, 0.22, 0.14), true, "blackbox_abyss")
 	if sp_d.has("core_sample_340m"):
 		_spawn_grabbable_prop("Mariana Çekirdek Numunesi (344 m)", _vec3_from_arr(sp_d["core_sample_340m"], Vector3(3.2, -344.2, -54.2)), 0.95, Color(0.18, 0.92, 0.56), false)
 	if sp_d.has("sensor_cage_105m"):
@@ -805,6 +1016,18 @@ func _build_site_abisal_cukur(mf: Dictionary) -> void:
 		"InspectTarget_Blackbox_340m": "344 m Kara Kutu Hedefi",
 		"InspectTarget_CoreSample_338m": "344 m Sediment Numune Hedefi",
 	})
+
+	# Downward light spill at the paired instruments. Numeric depths and bar counts
+	# remain readable even when the underwater colour filter obscures hue.
+	for station in [[105,5,Color("39ffdb")],[215,-26,Color("ffaf32")],[345,-52,Color("fb60ff")]]:
+		for side in [-1,1]:
+			var lamp := OmniLight3D.new()
+			lamp.position = Vector3(5.6 * side, 2.7 - float(station[0]), float(station[1]) + 0.48)
+			lamp.light_color = station[2]
+			lamp.light_energy = 1.45
+			lamp.omni_range = 4.4
+			lamp.shadow_enabled = false
+			_add_site_child(lamp)
 
 	# Register deep trench black smokers & 105m vent for Thermal Probe & upward plumes
 	vent_positions = [
@@ -834,8 +1057,187 @@ func _build_site_abisal_cukur(mf: Dictionary) -> void:
 		current_field.salinity_kg_m3 = float(mf.get("water_density_kg_m3", 1028.0))
 
 
+func _build_site_acik_deniz_kemi(_mf: Dictionary = {}) -> void:
+	var seed_val: int = 0
+	var gs: Node = get_node_or_null("/root/GameSession")
+	if gs != null and gs.get("open_sea_seed") != null:
+		seed_val = int(gs.get("open_sea_seed"))
+	if seed_val <= 0:
+		var rng := RandomNumberGenerator.new()
+		rng.randomize()
+		seed_val = rng.randi_range(10000, 999999)
+	active_open_ocean_seed = seed_val
+	active_open_ocean_origin_xz = Vector2.ZERO
+
+	spawn_pos_world = Vector3(0.0, -2.0, 0.0)
+	spawn_yaw_deg = 0.0
+	tms_dock_pos = Vector3(0.0, -1.6, 0.0)
+	tether_anchor_world = Vector3(0.0, -0.4, 0.0)
+	catamaran_service_pos = Vector3(0.0, -0.5, 0.0)
+	maintenance_pos_world = tms_dock_pos
+	has_blackbox = false
+	drop_zone_positions = []
+	world_border_bounds = AABB()
+
+	_seabed_mat = ShaderMaterial.new()
+	_seabed_mat.shader = load("res://shaders/seabed_caustics.gdshader") as Shader
+
+	open_ocean_streamer = OpenOceanStreamerScript.new()
+	open_ocean_streamer.name = "OpenOceanStreamer"
+	_add_site_child(open_ocean_streamer)
+	open_ocean_streamer.call("setup", seed_val, _seabed_mat)
+	open_ocean_streamer.call("update_streaming", Vector3.ZERO, _sim_time, 0.28)
+
+	open_ocean_landmarks = OpenOceanLandmarksScript.new()
+	open_ocean_landmarks.name = "OpenOceanLandmarks"
+	_add_site_child(open_ocean_landmarks)
+	open_ocean_landmarks.call("setup", seed_val)
+
+	weather_time_sys = WeatherTimeSystemScript.new()
+	weather_time_sys.name = "WeatherTimeSystem"
+	_add_site_child(weather_time_sys)
+	weather_time_sys.call("setup", seed_val)
+	if gs != null:
+		weather_time_sys.call("set_weather_preset", str(gs.get("weather_preset")), true)
+		weather_time_sys.call("set_time_mode", str(gs.get("time_of_day_mode")), true)
+	_last_weather_state = weather_time_sys.call("get_state_dict") as Dictionary
+
+	open_ocean_missions = OpenOceanMissionDirectorScript.new()
+	open_ocean_missions.name = "OpenOceanMissionDirector"
+	_add_site_child(open_ocean_missions)
+	open_ocean_missions.call("setup", open_ocean_streamer, self, seed_val, open_ocean_landmarks)
+
+	if hazards != null:
+		hazards.build_for_site("acik_deniz_kemi", false, [])
+
+	if current_field != null:
+		current_field.apply_beaufort_preset(OceanCurrentField.BeaufortPreset.OPEN_SEA_B3)
+		current_field.wave_height_m = float(_last_weather_state.get("wave_amp", 0.28))
+		current_field.base_speed_mps = 0.22
+		current_field.turbidity = 0.16
+		current_field.salinity_kg_m3 = 1025.0
+	wave_amplitude_m = float(_last_weather_state.get("wave_amp", 0.28))
+	set_environment_profile(EnvironmentProfile.OPEN_SEA)
+
+
+func get_weather_state() -> Dictionary:
+	return _last_weather_state
+
+
+func set_weather_preset(preset_id: String, instant: bool = false) -> void:
+	if weather_time_sys != null and is_instance_valid(weather_time_sys):
+		weather_time_sys.call("set_weather_preset", preset_id, instant)
+		_last_weather_state = weather_time_sys.call("get_state_dict") as Dictionary
+		wave_amplitude_m = float(_last_weather_state.get("wave_amp", wave_amplitude_m))
+
+
+func set_time_of_day_mode(mode_id: String, instant: bool = true) -> void:
+	if weather_time_sys != null and is_instance_valid(weather_time_sys):
+		weather_time_sys.call("set_time_mode", mode_id, instant)
+		_last_weather_state = weather_time_sys.call("get_state_dict") as Dictionary
+
+
+func get_wind_world() -> Vector3:
+	if _last_weather_state.has("wind_vec"):
+		return _last_weather_state["wind_vec"] as Vector3
+	return Vector3.ZERO
+
+
+func update_infinite_ocean_focus(focus_pos: Vector3, rov: ROVVehicle = null, rov_deployed: bool = false, delta: float = 0.016) -> void:
+	if dive_site_id != "acik_deniz_kemi":
+		return
+	if weather_time_sys != null and is_instance_valid(weather_time_sys):
+		_last_weather_state = weather_time_sys.call("step", delta, focus_pos) as Dictionary
+		wave_amplitude_m = float(_last_weather_state.get("wave_amp", wave_amplitude_m))
+		if current_field != null:
+			current_field.wave_height_m = wave_amplitude_m
+	update_open_ocean_water_center(focus_pos)
+	if _god_rays_root != null and is_instance_valid(_god_rays_root):
+		_god_rays_root.position = Vector3(focus_pos.x, 0.0, focus_pos.z)
+	if open_ocean_streamer != null and is_instance_valid(open_ocean_streamer):
+		open_ocean_streamer.call("update_streaming", focus_pos, _sim_time, wave_amplitude_m)
+	if open_ocean_landmarks != null and is_instance_valid(open_ocean_landmarks):
+		open_ocean_landmarks.call("step", delta, _sim_time, wave_amplitude_m, focus_pos)
+		var nf: float = float(_last_weather_state.get("night_factor", 0.0))
+		var ff: float = float(_last_weather_state.get("fog_factor", 0.0))
+		open_ocean_landmarks.call("set_night_factor", nf, ff)
+	if open_ocean_missions != null and is_instance_valid(open_ocean_missions):
+		open_ocean_missions.call("step", delta, _sim_time, wave_amplitude_m, focus_pos, rov, rov_deployed)
+
+
+func apply_open_ocean_origin_shift(shift_xz: Vector3) -> void:
+	if dive_site_id != "acik_deniz_kemi":
+		return
+	var sxz := Vector3(shift_xz.x, 0.0, shift_xz.z)
+	if sxz.length_squared() < 1e-8:
+		return
+	active_open_ocean_origin_xz += Vector2(sxz.x, sxz.z)
+	if open_ocean_streamer != null and is_instance_valid(open_ocean_streamer):
+		open_ocean_streamer.call("apply_origin_shift", sxz)
+	if open_ocean_landmarks != null and is_instance_valid(open_ocean_landmarks):
+		open_ocean_landmarks.call("apply_origin_shift", sxz)
+	if open_ocean_missions != null and is_instance_valid(open_ocean_missions):
+		open_ocean_missions.call("apply_origin_shift", sxz)
+	if water_surface_mesh != null:
+		water_surface_mesh.position -= sxz
+	if _god_rays_root != null and is_instance_valid(_god_rays_root):
+		_god_rays_root.position -= sxz
+	spawn_pos_world -= sxz
+	dock_zone_pos -= sxz
+	tms_dock_pos -= sxz
+	maintenance_pos_world -= sxz
+
+
 func is_in_maintenance_zone(world_pos: Vector3) -> bool:
-	return world_pos.distance_to(tms_dock_pos) < 2.05 or world_pos.distance_to(catamaran_service_pos) < 2.85 or world_pos.distance_to(maintenance_pos_world) < 2.20
+	return (
+		world_pos.distance_to(dock_zone_pos) <= dock_zone_radius
+		or world_pos.distance_to(spawn_pos_world) <= 2.6
+		or world_pos.distance_to(tms_dock_pos) < 2.05
+		or world_pos.distance_to(catamaran_service_pos) < 2.85
+		or world_pos.distance_to(maintenance_pos_world) < 2.20
+	)
+
+
+func is_blackbox_recovered() -> bool:
+	if recovered_item_ids.has("blackbox_abyss") or recovered_item_ids.has("blackbox_main"):
+		return true
+	for lbl in recovered_items:
+		var low: String = lbl.to_lower()
+		if "kara kutu" in low or "blackbox" in low:
+			return true
+	return false
+
+
+func initial_line_guide(start: Vector3, end: Vector3) -> PackedVector3Array:
+	# A dive can be started below the calibration deck. Lead the cable over
+	# the nearest edge of its actual collision box, never through the slab.
+	var guide := PackedVector3Array()
+	if dive_site_id != "baslangic" or not is_instance_valid(_site_glb_root):
+		return guide
+	var slab := _site_glb_root.find_child("CalibSlab_Base_Col", true, false) as StaticBody3D
+	if slab == null or slab.get_child_count() == 0:
+		return guide
+	var col := slab.get_child(0) as CollisionShape3D
+	if col == null or not col.shape is BoxShape3D:
+		return guide
+	var size := (col.shape as BoxShape3D).size
+	var bounds: AABB = col.global_transform * AABB(-0.5 * size, size)
+	if end.y >= bounds.position.y or start.y < bounds.end.y or bounds.grow(0.08).intersects_segment(start, end) == null:
+		return guide
+	var clearance := bounds.grow(0.46)
+	var best := INF
+	for axis in [Vector3.AXIS_X, Vector3.AXIS_Z]:
+		for edge in [clearance.position[axis], clearance.end[axis]]:
+			var entry := end.clamp(clearance.position, clearance.end)
+			entry[axis] = edge
+			entry.y = clearance.end.y
+			var exit := entry
+			exit.y = maxf(end.y, clearance.position.y)
+			var length := start.distance_to(entry) + entry.distance_to(exit) + exit.distance_to(end)
+			if length < best:
+				best = length
+				guide = PackedVector3Array([entry,exit])
+	return guide
 
 
 func get_launch_rig_rids() -> Array[RID]:
@@ -844,6 +1246,8 @@ func get_launch_rig_rids() -> Array[RID]:
 
 func _process(delta: float) -> void:
 	_sim_time += delta
+	if _water_mat != null:
+		_water_mat.set_shader_parameter("sim_time", _sim_time)
 	_animate_fish_schools()
 
 
@@ -916,8 +1320,11 @@ func sample_fluid_velocity(world_pos: Vector3, base_current: Vector3) -> Vector3
 		if dive_site_id == "baslangic":
 			var flow_dir: Vector3 = base_current / spd_cur
 			var perp_dir := Vector3(-flow_dir.z, 0.0, flow_dir.x).normalized()
+			var rig_wake_pos: Vector3 = _jacket_rig_pos
+			if is_instance_valid(_jacket_rig_node) and _jacket_rig_node.is_inside_tree():
+				rig_wake_pos = _jacket_rig_node.global_position + Vector3(0.0, 7.0, 0.0)
 			var obstacles := [
-				[Vector3(-18.0, -14.0, -22.0), 5.5], # Offshore Jacket Rig
+				[rig_wake_pos, 5.5], # Offshore Jacket Rig
 				[Vector3(4.0, -29.0, -49.0), 7.5],   # Deep Shipwreck
 			]
 			for obs in obstacles:
@@ -1070,13 +1477,78 @@ static func get_abisal_cukur_height(x: float, z: float) -> float:
 
 
 static func get_seabed_height(x: float, z: float) -> float:
+	if active_dive_site_id == "acik_deniz_kemi":
+		return OpenOceanStreamerScript.sample_seabed_height(
+			x + active_open_ocean_origin_xz.x,
+			z + active_open_ocean_origin_xz.y,
+			active_open_ocean_seed
+		)
 	if active_dive_site_id == "havuz":
 		return get_havuz_floor_height(x)
 	if active_dive_site_id == "baraj_dalisi":
 		return get_dam_reservoir_height(x, z)
 	if active_dive_site_id == "abisal_cukur":
 		return get_abisal_cukur_height(x, z)
+	if active_dive_site_id != "baslangic":
+		var mf := EnvironmentAssetLoader.get_site_manifest(active_dive_site_id)
+		if mf.has("bed"):
+			# Match the two triangles in each one-metre cell of build.py.
+			if _survey_profile != active_dive_site_id:
+				_survey_profile = active_dive_site_id
+				_survey_heights.clear()
+			var a := floorf(x)
+			var b := floorf(z)
+			var dx := x - a
+			var dz := z - b
+			var corner := _rim(a+1,b,mf) if dx >= dz else _rim(a,b+1,mf)
+			return float(mf["bed"]) + _rim(a,b,mf)*(1-maxf(dx,dz)) + _rim(a+1,b+1,mf)*minf(dx,dz) + corner*absf(dx-dz)
 	return get_baslangic_seabed_height(x, z)
+
+
+static func _rim(x: float, z: float, mf: Dictionary) -> float:
+	var cell := Vector2i(int(x),int(z))
+	if _survey_heights.has(cell):
+		return _survey_heights[cell]
+	# Same channel function and triangle diagonal as tools/blender/kesif/build.py.
+	var r := maxf(absf(x),absf(z+6))
+	var rim := clampf((r-16)/14,0,1)*(1.9+0.9*sin(x*0.46)+0.6*cos(z*0.71))
+	var t := clampf((r-25)/23,0,1)
+	if t > 0.0:
+		var phase := float(mf.get("channel_phase",0))
+		var across := x*cos(phase)+z*sin(phase)
+		var along := z*cos(phase)-x*sin(phase)
+		var depth := .49+.29*sin(.067*across+.9*sin(.041*along))+.16*cos(.082*along)+.06*sin(.39*x+.21*z)
+		rim = lerpf(rim, -float(mf.get("drop",0))*depth, t)
+	_survey_heights[cell] = rim
+	return rim
+
+
+func get_terrain_height_raycast_or_analytic(
+	x: float,
+	z: float,
+	space_state: PhysicsDirectSpaceState3D = null,
+	exclude_rids: Array[RID] = [],
+	start_y: float = NAN
+) -> float:
+	var analytic_y: float = get_seabed_height(x, z)
+	var ss: PhysicsDirectSpaceState3D = space_state
+	if ss == null and is_inside_tree() and get_world_3d() != null:
+		ss = get_world_3d().direct_space_state
+	if ss == null:
+		return analytic_y
+	var from_y: float = start_y if not is_nan(start_y) else minf(-0.2, analytic_y + 30.0)
+	var to_y: float = analytic_y - 25.0
+	if from_y <= to_y + 0.5:
+		from_y = analytic_y + 20.0
+	var rq := PhysicsRayQueryParameters3D.create(Vector3(x, from_y, z), Vector3(x, to_y, z), 1, exclude_rids)
+	rq.hit_from_inside = false
+	var hit: Dictionary = ss.intersect_ray(rq)
+	if not hit.is_empty():
+		var hit_pos: Vector3 = hit["position"] as Vector3
+		var hit_nrm: Vector3 = hit.get("normal", Vector3.UP) as Vector3
+		if hit_nrm.y > 0.2:
+			return hit_pos.y
+	return analytic_y
 
 
 func _setup_environment() -> void:
@@ -1154,9 +1626,136 @@ func _setup_water_surface() -> void:
 	_water_mat.shader = load("res://shaders/water_surface.gdshader") as Shader
 	_water_mat.render_priority = -2
 	_water_mat.set_shader_parameter("wave_amp", wave_amplitude_m)
+	_water_mat.set_shader_parameter("sim_time", _sim_time)
 	water_surface_mesh.material_override = _water_mat
 	water_surface_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(water_surface_mesh)
+
+
+static func build_ocean_lod_mesh(sectors: int = 96, max_radius_m: float = 750.0) -> ArrayMesh:
+	## Procedural concentric multi-ring radial LOD ocean mesh with ZERO T-junctions:
+	##   - Inner fine zone (0..36 m): 32 rings (~0.47 m radial spacing near boat) for silky storm waves
+	##   - Mid transition zone (36..180 m): 20 C1-continuous expanding rings
+	##   - Outer horizon zone (180..750 m): 12 rings extending seamlessly to horizon
+	## Winding order is clockwise from +Y (exact front-face normal +Y matching PlaneMesh).
+	var sec_cnt: int = maxi(sectors, 16)
+	var max_r: float = maxf(max_radius_m, 60.0)
+	var r_inner: float = minf(36.0, max_r * 0.25)
+	var r_mid: float = minf(180.0, max_r * 0.55)
+
+	var ring_radii: Array[float] = []
+	var n_inner: int = 32
+	for i in range(1, n_inner + 1):
+		var u: float = float(i) / float(n_inner)
+		ring_radii.append(r_inner * (0.40 * u + 0.60 * u * u))
+
+	var n_mid: int = 20
+	var ln_mid: float = log(maxf(r_mid / r_inner, 1.05))
+	var a_mid: float = minf(1.03, ln_mid * 0.72)
+	var b_mid: float = ln_mid - a_mid
+	for j in range(1, n_mid + 1):
+		var t_m: float = float(j) / float(n_mid)
+		ring_radii.append(r_inner * exp(a_mid * t_m + b_mid * t_m * t_m))
+
+	var n_outer: int = 12
+	var ln_out: float = log(maxf(max_r / r_mid, 1.05))
+	var a_out: float = minf(1.30, ln_out * 0.90)
+	var b_out: float = ln_out - a_out
+	for k in range(1, n_outer + 1):
+		var t_o: float = float(k) / float(n_outer)
+		ring_radii.append(r_mid * exp(a_out * t_o + b_out * t_o * t_o))
+
+	var num_rings: int = ring_radii.size()
+	var vert_count: int = 1 + num_rings * sec_cnt
+	var verts := PackedVector3Array()
+	var norms := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	verts.resize(vert_count)
+	norms.resize(vert_count)
+	uvs.resize(vert_count)
+
+	# Center vertex at local (0, 0, 0)
+	verts[0] = Vector3.ZERO
+	norms[0] = Vector3.UP
+	uvs[0] = Vector2(0.5, 0.5)
+
+	var inv_diam: float = 0.5 / max_r
+	var cos_tab: PackedFloat32Array = PackedFloat32Array()
+	var sin_tab: PackedFloat32Array = PackedFloat32Array()
+	cos_tab.resize(sec_cnt)
+	sin_tab.resize(sec_cnt)
+	for s in range(sec_cnt):
+		var ang: float = (float(s) / float(sec_cnt)) * TAU
+		cos_tab[s] = cos(ang)
+		sin_tab[s] = sin(ang)
+
+	var v_idx: int = 1
+	for ri in range(num_rings):
+		var rr: float = ring_radii[ri]
+		for s in range(sec_cnt):
+			var vx: float = rr * cos_tab[s]
+			var vz: float = rr * sin_tab[s]
+			verts[v_idx] = Vector3(vx, 0.0, vz)
+			norms[v_idx] = Vector3.UP
+			uvs[v_idx] = Vector2(0.5 + vx * inv_diam, 0.5 + vz * inv_diam)
+			v_idx += 1
+
+	var idx_count: int = sec_cnt * 3 + (num_rings - 1) * sec_cnt * 6
+	var indices := PackedInt32Array()
+	indices.resize(idx_count)
+	var ii: int = 0
+
+	# Center fan (ring 0 -> ring 1): CW from +Y so FRONT_FACING is upward (+Y)
+	for s in range(sec_cnt):
+		var s_next: int = (s + 1) % sec_cnt
+		indices[ii] = 0
+		indices[ii + 1] = 1 + s
+		indices[ii + 2] = 1 + s_next
+		ii += 3
+
+	# Concentric quad bands sharing exact ring vertices (zero T-junctions)
+	for ri in range(num_rings - 1):
+		var base_in: int = 1 + ri * sec_cnt
+		var base_out: int = base_in + sec_cnt
+		for s in range(sec_cnt):
+			var s_next: int = (s + 1) % sec_cnt
+			var i_in0: int = base_in + s
+			var i_in1: int = base_in + s_next
+			var i_out0: int = base_out + s
+			var i_out1: int = base_out + s_next
+			indices[ii] = i_in0
+			indices[ii + 1] = i_out0
+			indices[ii + 2] = i_out1
+			indices[ii + 3] = i_in0
+			indices[ii + 4] = i_out1
+			indices[ii + 5] = i_in1
+			ii += 6
+
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = norms
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_INDEX] = indices
+
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	mesh.custom_aabb = AABB(Vector3(-max_r, -2.5, -max_r), Vector3(max_r * 2.0, 5.0, max_r * 2.0))
+	return mesh
+
+
+func is_using_ocean_lod_mesh() -> bool:
+	return (
+		water_surface_mesh != null
+		and _water_ocean_lod_mesh != null
+		and water_surface_mesh.mesh == _water_ocean_lod_mesh
+	)
+
+
+func update_open_ocean_water_center(world_pos: Vector3) -> void:
+	if water_surface_mesh == null or dive_site_id != "acik_deniz_kemi":
+		return
+	water_surface_mesh.position = Vector3(world_pos.x, 0.0, world_pos.z)
 
 
 func _setup_sun_god_rays() -> void:
@@ -1678,6 +2277,7 @@ func _spawn_baslangic_pipeline_valves(mf: Dictionary = {}) -> void:
 		bmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		beacon.material_override = bmat
 		marker.add_child(beacon)
+		_register_world_marker(beacon)
 
 		var valve := StaticBody3D.new()
 		valve.name = "PipelineValve_%d" % leak_idx_counter
@@ -1834,6 +2434,8 @@ func _setup_offshore_jacket_rig() -> void:
 	rig_light.omni_range = 10.0
 	rig.add_child(rig_light)
 	_add_site_child(rig)
+	_jacket_rig_node = rig
+	_jacket_rig_pos = rig.position + Vector3(0.0, 7.0, 0.0)
 
 
 func _setup_deep_wreck_zone() -> void:
@@ -1918,6 +2520,7 @@ func _setup_deep_wreck_zone() -> void:
 	smat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	deep_station_marker.material_override = smat
 	_add_site_child(deep_station_marker)
+	_register_world_marker(deep_station_marker)
 
 
 func _setup_hydrothermal_vents() -> void:
@@ -2233,47 +2836,103 @@ func _setup_interactive_props() -> void:
 
 	_spawn_grabbable_prop("Eğitim Numunesi", Vector3(-1.8, -7.52, -3.6), 0.48, Color(0.12, 0.96, 0.46), false)
 	_spawn_grabbable_prop("Resif Çekirdek Numunesi", Vector3(9.0, get_baslangic_seabed_height(9.0, -11.0) + 0.18, -11.0), 0.65, Color(0.18, 0.92, 0.38), false)
-	_spawn_grabbable_prop("Uçuş Kara Kutusu (Blackbox)", blackbox_pos, 1.25, Color(0.98, 0.18, 0.14), true)
+	_spawn_grabbable_prop("Uçuş Kara Kutusu (Blackbox)", blackbox_pos, 1.25, Color(0.98, 0.18, 0.14), true, "blackbox_main")
 
 
-func _spawn_grabbable_prop(label_txt: String, pos: Vector3, submerged_kg: float, col: Color, is_blackbox: bool) -> void:
-	var item := StaticBody3D.new()
+func _case_part(parent: Node3D, pos: Vector3, size_m: Vector3, material: Material) -> void:
+	var part := MeshInstance3D.new()
+	var shape := BoxMesh.new()
+	shape.size = size_m
+	part.mesh = shape
+	part.position = pos
+	part.material_override = material
+	parent.add_child(part)
+
+
+func _build_recorder_case(item: RecoveryPayload, col: Color, serial: String) -> void:
+	var seal := PBRMaterials.get_carbon_fiber(Color("192739"), 6)
+	var alloy := PBRMaterials.get_brushed_metal(Color("9db0b6"), .73, .34)
+	var paint := PBRMaterials.get_brushed_metal(col, .17, .44)
+	var led := PBRMaterials.get_emissive_led(Color("61eada"), 2.4)
+	_case_part(item,Vector3.ZERO,Vector3(.228,.15,.268),paint)
+	_case_part(item,Vector3(0,.04,0),Vector3(.236,.012,.276),seal)
+	_case_part(item,Vector3(0,.075,-.028),Vector3(.143,.008,.072),seal)
+	_case_part(item,Vector3(.047,.081,-.029),Vector3(.009,.004,.041),led)
+	for side in [-1,1]:
+		_case_part(item,Vector3(.041*side,.077,.086),Vector3(.033,.013,.033),seal)
+		_case_part(item,Vector3(.086*side,0,0),Vector3(.019,.16,.28),seal)
+		_case_part(item,Vector3(.086*side,.035,.139),Vector3(.029,.048,.007),alloy)
+		_case_part(item,Vector3(.086*side,.035,.144),Vector3(.017,.026,.005),seal)
+		for z in [-1,1]:
+			_case_part(item,Vector3(.111*side,0,.121*z),Vector3(.018,.16,.038),seal)
+	var tag := Label3D.new()
+	tag.text = "REC  " + serial.right(2)
+	tag.font_size = 48
+	tag.pixel_size = .00051
+	tag.outline_size = 0
+	tag.modulate = Color("e7fffe")
+	tag.rotation_degrees.x = -90
+	tag.position = Vector3(-.014,.080,-.028)
+	item.add_child(tag)
+
+
+func _spawn_grabbable_prop(label_txt: String, pos: Vector3, submerged_kg: float, col: Color, is_blackbox: bool, item_id: String = "") -> void:
+	var item := RecoveryPayload.new()
 	item.name = label_txt.replace(" ", "_")
 	item.position = pos
 
 	var col_shape := CollisionShape3D.new()
 	var bshape := BoxShape3D.new()
-	bshape.size = Vector3(0.24, 0.16, 0.28) if is_blackbox else Vector3(0.14, 0.28, 0.14)
+	var top := 0.08 if is_blackbox else 0.13
+	item.handle = Vector3(0.0, top + 0.065, 0.086 if is_blackbox else 0.0)
+	bshape.size = Vector3(0.24, 0.25, 0.28) if is_blackbox else Vector3(0.12, 0.336, 0.12)
+	col_shape.position.y = (bshape.size.y - 2.0 * top) * 0.5
+	# A visible pickup bail above the lid, clear of the black box's locator lamp.
+	for part in [-1, 0, 1]:
+		var bar := MeshInstance3D.new()
+		var tube := CylinderMesh.new()
+		tube.top_radius = 0.011
+		tube.bottom_radius = 0.011
+		tube.height = 0.106 if part == 0 else 0.065
+		bar.mesh = tube
+		bar.position = item.handle + Vector3(part * 0.041, 0 if part == 0 else -0.0325, 0)
+		if part == 0:
+			bar.rotation.z = PI * 0.5
+		bar.material_override = PBRMaterials.get_brushed_metal(Color(1.0, 0.73, 0.15), 0.38, 0.2)
+		item.add_child(bar)
 	col_shape.shape = bshape
 	item.add_child(col_shape)
 
-	var mat := PBRMaterials.get_syntactic_foam(col, 5.0).duplicate() as StandardMaterial3D
-	mat.emission_enabled = true
-	mat.emission = col * 0.45
-
-	var mesh := MeshInstance3D.new()
-	if is_blackbox:
-		var bm := BoxMesh.new()
-		bm.size = Vector3(0.24, 0.16, 0.28)
-		mesh.mesh = bm
-		var ping := MeshInstance3D.new()
-		var sp := SphereMesh.new()
-		sp.radius = 0.05
-		sp.height = 0.10
-		ping.mesh = sp
-		ping.position = Vector3(0.0, 0.12, 0.0)
-		ping.material_override = PBRMaterials.get_emissive_led(Color(1.0, 0.24, 0.14), 2.8)
-		item.add_child(ping)
+	if item_id.begins_with("recorder_"):
+		_build_recorder_case(item, col, item_id)
 	else:
-		var cm := CylinderMesh.new()
-		cm.top_radius = 0.06
-		cm.bottom_radius = 0.06
-		cm.height = 0.26
-		mesh.mesh = cm
-	mesh.material_override = mat
-	item.add_child(mesh)
+		var mat := PBRMaterials.get_syntactic_foam(col, 5.0).duplicate() as StandardMaterial3D
+		mat.emission_enabled = true
+		mat.emission = col * 0.45
+		var mesh := MeshInstance3D.new()
+		if is_blackbox:
+			var bm := BoxMesh.new()
+			bm.size = Vector3(0.24, 0.16, 0.28)
+			mesh.mesh = bm
+			var ping := MeshInstance3D.new()
+			var sp := SphereMesh.new()
+			sp.radius = 0.05
+			sp.height = 0.10
+			ping.mesh = sp
+			ping.position = Vector3(0.0, 0.12, 0.0)
+			ping.material_override = PBRMaterials.get_emissive_led(Color(1.0, 0.24, 0.14), 2.8)
+			item.add_child(ping)
+		else:
+			var cm := CylinderMesh.new()
+			cm.top_radius = 0.06
+			cm.bottom_radius = 0.06
+			cm.height = 0.26
+			mesh.mesh = cm
+		mesh.material_override = mat
+		item.add_child(mesh)
 
 	item.set_meta("kind", "grabbable")
+	item.set_meta("item_id", item_id)
 	item.set_meta("label", label_txt)
 	item.set_meta("submerged_mass_kg", submerged_kg)
 	item.set_meta("spawn_pos", pos)
@@ -2285,6 +2944,7 @@ func _spawn_grabbable_prop(label_txt: String, pos: Vector3, submerged_kg: float,
 
 func reset_interactive_props() -> void:
 	recovered_items.clear()
+	recovered_item_ids.clear()
 	sealed_valves_count = 0
 	for st in site_inspection_targets:
 		st["photographed"] = false
@@ -2297,6 +2957,8 @@ func reset_interactive_props() -> void:
 		node.set_meta("done", false)
 		var kind: String = str(node.get_meta("kind", "grabbable"))
 		if kind == "grabbable":
+			if node is RecoveryPayload:
+				(node as RecoveryPayload).reset_load()
 			if node.get_parent() != target_parent:
 				if node.get_parent() != null:
 					node.get_parent().remove_child(node)
@@ -2321,7 +2983,7 @@ func try_register_basket_drop(item: Node3D) -> bool:
 	var zones: Array[Vector3] = _get_effective_drop_zones()
 	if zones.is_empty():
 		return false
-	var max_r: float = 1.65 if dive_site_id == "baslangic" else 1.15
+	var max_r: float = BASKET_DROP_RADIUS_M
 	var best_dz := Vector3.ZERO
 	var best_d: float = max_r
 	var hit: bool = false
@@ -2334,6 +2996,7 @@ func try_register_basket_drop(item: Node3D) -> bool:
 	if not hit:
 		return false
 	item.set_meta("done", true)
+	item.global_rotation = Vector3.ZERO
 	var slot: int = recovered_items.size()
 	if dive_site_id == "havuz":
 		item.global_position = best_dz + Vector3(-0.14 + float(slot % 2) * 0.28, 0.04, -0.10 + float((slot / 2) % 2) * 0.20)
@@ -2342,6 +3005,9 @@ func try_register_basket_drop(item: Node3D) -> bool:
 	var lbl: String = str(item.get_meta("label", "Numune"))
 	if not recovered_items.has(lbl):
 		recovered_items.append(lbl)
+	var item_id: String = str(item.get_meta("item_id", ""))
+	if not item_id.is_empty() and not recovered_item_ids.has(item_id):
+		recovered_item_ids.append(item_id)
 	return true
 
 
@@ -2358,7 +3024,18 @@ func get_primary_waypoint(mission_id: int, rov: ROVVehicle, mission_mgr: Mission
 					best_dz = dz
 			return {"has_target": true, "pos": best_dz, "label": "Kurtarma Sepeti"}
 
-	if dive_site_id == "baraj_dalisi" or dive_site_id == "abisal_cukur":
+	if dive_site_id == "acik_deniz_kemi" and open_ocean_missions != null and is_instance_valid(open_ocean_missions):
+		var ref_p: Vector3 = rov.global_position if rov != null else Vector3.ZERO
+		var zinfo: Dictionary = open_ocean_missions.call("get_active_zone_info", ref_p) as Dictionary
+		if bool(zinfo.get("has_zone", false)):
+			return {
+				"has_target": true,
+				"pos": zinfo.get("seabed_pos", Vector3.ZERO) as Vector3,
+				"label": str(zinfo.get("title", "Açık Deniz Görevi")),
+			}
+		return {"has_target": false, "pos": Vector3.ZERO, "label": ""}
+
+	if dive_site_id == "baraj_dalisi" or dive_site_id == "abisal_cukur" or not site_inspection_targets.is_empty():
 		if rov != null and not site_inspection_targets.is_empty():
 			var best_st: Dictionary = {}
 			var best_d: float = 9999.0
@@ -2370,6 +3047,20 @@ func get_primary_waypoint(mission_id: int, rov: ROVVehicle, mission_mgr: Mission
 				if d < best_d:
 					best_d = d
 					best_st = st
+			# Nearby sample bays take priority only with a working gripper.
+			# Once the survey is done, point out even the farthest remaining crate.
+			if rov.can_operate_gripper() and EnvironmentAssetLoader.get_site_manifest(dive_site_id).has("sample_bays"):
+				var limit := minf(9.0, best_d) if not best_st.is_empty() else INF
+				var best_item: RecoveryPayload
+				for item in interactables:
+					if not is_instance_valid(item) or not item is RecoveryPayload or item.get_meta("done",false):
+						continue
+					var dist := rov.global_position.distance_to(item.global_position)
+					if dist < limit:
+						best_item = item
+						limit = dist
+				if best_item != null:
+					return {"has_target": true, "pos": best_item.grip_point(), "label": str(best_item.get_meta("label"))}
 			if not best_st.is_empty():
 				return {"has_target": true, "pos": best_st["pos"] as Vector3, "label": str(best_st["label"])}
 		return {"has_target": false, "pos": Vector3.ZERO, "label": ""}
@@ -2385,7 +3076,7 @@ func get_primary_waypoint(mission_id: int, rov: ROVVehicle, mission_mgr: Mission
 				return {"has_target": true, "pos": leak_positions[i], "label": "Kaçak Vana #%d" % (i + 1)}
 
 	elif mission_id == MissionManager.MissionType.BLACKBOX_RECOVERY:
-		if not recovered_items.has("Uçuş Kara Kutusu (Blackbox)"):
+		if not is_blackbox_recovered():
 			return {"has_target": true, "pos": blackbox_pos, "label": "Kara Kutu (2.2 kg)"}
 
 	elif mission_id == MissionManager.MissionType.DEEP_STATION_KEEP:
@@ -2424,13 +3115,26 @@ func get_primary_waypoint(mission_id: int, rov: ROVVehicle, mission_mgr: Mission
 func get_nearest_interactable_prompt(rov: ROVVehicle) -> String:
 	if rov == null:
 		return ""
+	if dive_site_id == "acik_deniz_kemi" and open_ocean_missions != null and is_instance_valid(open_ocean_missions):
+		if open_ocean_missions.has_method("get_interact_prompt"):
+			var oo_prompt: String = str(open_ocean_missions.call("get_interact_prompt", rov))
+			if not oo_prompt.is_empty():
+				return oo_prompt
 	if rov.grabbed_item != null:
 		var zones: Array[Vector3] = _get_effective_drop_zones()
 		for dz in zones:
-			if rov.global_position.distance_to(dz) < 1.85:
+			if rov.grabbed_item.global_position.distance_to(dz) < BASKET_DROP_RADIUS_M:
 				return "[F] SEPETE TESLİM ET (%s)" % str(rov.grabbed_item.get_meta("label", "Yük"))
 		return ""
 
+	if not rov.can_operate_gripper():
+		return ""
+	var target := rov.find_grip_target(self)
+	if target != null:
+		if not rov.gripper_open:
+			return "[F] KISKACI AÇ"
+		var verb := "VANAYI KAPAT" if target.get_meta("kind", "") == "valve" else "TUTAMAĞI KAVRA"
+		return "[F] %s · %s" % [verb, str(target.get_meta("label", "Yük"))]
 	var best_d: float = 1.45
 	var best_node: Node3D = null
 	for n in interactables:
@@ -2444,7 +3148,10 @@ func get_nearest_interactable_prompt(rov: ROVVehicle) -> String:
 		return ""
 	var lbl: String = str(best_node.get_meta("label", "Nesne"))
 	if str(best_node.get_meta("kind", "")) == "valve":
-		return "[F] VANAYI KAPAT: %s" % lbl
+		return "Kıskacı vanaya yaklaştır: %s" % lbl
+	if best_node is RecoveryPayload:
+		var cm := rov._jaw_tip().distance_to((best_node as RecoveryPayload).grip_point()) * 100.0
+		return "Tutamak %.0f cm · Çeneleri hizala" % cm
 	return "[F] KISKAÇLA YAKALA: %s" % lbl
 
 
@@ -2555,30 +3262,35 @@ func set_environment_profile(profile: int) -> void:
 				_water_mat.set_shader_parameter("snell_sky_color", Color(0.54, 0.78, 0.92, 1.0))
 				_water_mat.set_shader_parameter("snell_edge_color", Color(0.04, 0.18, 0.32, 1.0))
 				_water_mat.set_shader_parameter("snell_emission", 0.24)
+				_water_mat.set_shader_parameter("above_sky_color", Color(0.62, 0.82, 0.96, 1.0))
 			EnvironmentProfile.NIGHT_DIVE:
 				_water_mat.set_shader_parameter("shallow_color", Color(0.02, 0.06, 0.12, 0.72))
 				_water_mat.set_shader_parameter("deep_color", Color(0.01, 0.03, 0.06, 0.84))
 				_water_mat.set_shader_parameter("snell_sky_color", Color(0.08, 0.15, 0.24, 1.0))
 				_water_mat.set_shader_parameter("snell_edge_color", Color(0.01, 0.02, 0.05, 1.0))
 				_water_mat.set_shader_parameter("snell_emission", 0.05)
+				_water_mat.set_shader_parameter("above_sky_color", Color(0.07, 0.12, 0.22, 1.0))
 			EnvironmentProfile.TURBID_LAKE:
 				_water_mat.set_shader_parameter("shallow_color", Color(0.28, 0.29, 0.15, 0.68))
 				_water_mat.set_shader_parameter("deep_color", Color(0.14, 0.15, 0.07, 0.80))
 				_water_mat.set_shader_parameter("snell_sky_color", Color(0.52, 0.52, 0.34, 1.0))
 				_water_mat.set_shader_parameter("snell_edge_color", Color(0.19, 0.20, 0.09, 1.0))
 				_water_mat.set_shader_parameter("snell_emission", 0.14)
+				_water_mat.set_shader_parameter("above_sky_color", Color(0.58, 0.65, 0.66, 1.0))
 			EnvironmentProfile.COASTAL_REEF:
 				_water_mat.set_shader_parameter("shallow_color", Color(0.11, 0.44, 0.46, 0.54))
 				_water_mat.set_shader_parameter("deep_color", Color(0.03, 0.16, 0.19, 0.72))
 				_water_mat.set_shader_parameter("snell_sky_color", Color(0.50, 0.78, 0.76, 1.0))
 				_water_mat.set_shader_parameter("snell_edge_color", Color(0.04, 0.19, 0.21, 1.0))
 				_water_mat.set_shader_parameter("snell_emission", 0.22)
+				_water_mat.set_shader_parameter("above_sky_color", Color(0.60, 0.84, 0.92, 1.0))
 			EnvironmentProfile.TEST_POOL:
 				_water_mat.set_shader_parameter("shallow_color", Color(0.18, 0.56, 0.74, 0.38))
 				_water_mat.set_shader_parameter("deep_color", Color(0.08, 0.30, 0.46, 0.56))
 				_water_mat.set_shader_parameter("snell_sky_color", Color(0.74, 0.90, 0.96, 1.0))
 				_water_mat.set_shader_parameter("snell_edge_color", Color(0.09, 0.28, 0.42, 1.0))
 				_water_mat.set_shader_parameter("snell_emission", 0.30)
+				_water_mat.set_shader_parameter("above_sky_color", Color(0.76, 0.88, 0.96, 1.0))
 	if marine_snow != null and marine_snow.draw_pass_1 is SphereMesh:
 		var sm: SphereMesh = marine_snow.draw_pass_1 as SphereMesh
 		if sm.material is StandardMaterial3D:
@@ -2726,20 +3438,64 @@ func update_environment(rov_pos: Vector3, current_vec: Vector3, turbidity: float
 				env.volumetric_fog_anisotropy = lerpf(0.56, 0.68, depth_t)
 				env.tonemap_exposure = lerpf(0.95, 0.88, depth_t)
 
+	var use_wt: bool = (dive_site_id == "acik_deniz_kemi" and not _last_weather_state.is_empty())
+	var wt_night: float = float(_last_weather_state.get("night_factor", 0.0)) if use_wt else 0.0
+	var wt_cloud: float = float(_last_weather_state.get("cloud_cover", 0.18)) if use_wt else 0.18
+	var wt_flash: float = float(_last_weather_state.get("lightning_flash", 0.0)) if use_wt else 0.0
+	var wt_sun_dir: Vector3 = (_last_weather_state.get("sun_dir", Vector3(-0.22, 0.72, -0.45)) as Vector3) if use_wt else Vector3(-0.22, 0.72, -0.45)
+	var wt_sun_col: Color = (_last_weather_state.get("sun_color", Color(1.0, 0.96, 0.88)) as Color) if use_wt else Color(1.0, 0.96, 0.88)
+	var wt_sky_hor: Color = (_last_weather_state.get("sky_horizon", Color(0.38, 0.62, 0.82)) as Color) if use_wt else Color(0.38, 0.62, 0.82)
+	var wt_rain: float = float(_last_weather_state.get("rain_01", 0.0)) if use_wt else 0.0
+	var wt_wind_vec: Vector3 = (_last_weather_state.get("wind_vec", Vector3(2.0, 0.0, 1.5)) as Vector3) if use_wt else Vector3(2.0, 0.0, 1.5)
+	var wt_wind_mps: float = float(_last_weather_state.get("wind_mps", wt_wind_vec.length())) if use_wt else 2.4
+	var wt_wind_xz := Vector2(wt_wind_vec.x, wt_wind_vec.z)
+	var wt_wind_dir: Vector2 = wt_wind_xz.normalized() if wt_wind_xz.length_squared() > 0.0001 else Vector2(0.78, 0.62)
+	var wt_wind_str: float = clampf(wt_wind_mps / 16.5, 0.0, 1.0)
+
 	if above_water_t > 0.005 and env_node != null and env_node.environment != null:
 		var env_air: Environment = env_node.environment
-		var is_night: bool = (env_profile == EnvironmentProfile.NIGHT_DIVE)
-		var air_zenith: Color = Color(0.03, 0.06, 0.14) if is_night else Color(0.24, 0.52, 0.84)
-		var air_horizon: Color = Color(0.06, 0.10, 0.18) if is_night else Color(0.68, 0.81, 0.92)
-		sky_zenith = sky_zenith.lerp(air_zenith, above_water_t)
-		sky_horizon = sky_horizon.lerp(air_horizon, above_water_t)
-		env_air.background_color = env_air.background_color.lerp(air_horizon, above_water_t)
-		env_air.fog_light_color = env_air.fog_light_color.lerp(air_horizon, above_water_t)
-		env_air.fog_density = lerpf(env_air.fog_density, 0.0012, above_water_t)
-		env_air.volumetric_fog_density = lerpf(env_air.volumetric_fog_density, 0.0, above_water_t)
-		env_air.ambient_light_color = env_air.ambient_light_color.lerp(Color(0.25, 0.32, 0.45) if is_night else Color(0.84, 0.90, 0.96), above_water_t)
-		env_air.ambient_light_energy = lerpf(env_air.ambient_light_energy, 0.22 if is_night else 0.78, above_water_t)
-		sky_atten = lerpf(sky_atten, 1.0, above_water_t)
+		if use_wt:
+			var air_zenith: Color = _last_weather_state.get("sky_zenith", Color(0.055, 0.24, 0.62)) as Color
+			var air_horizon: Color = wt_sky_hor
+			var air_nadir: Color = _last_weather_state.get("sky_nadir", Color(0.012, 0.065, 0.16)) as Color
+			var air_sun_glow: Color = _last_weather_state.get("sun_glow_color", Color(1.0, 0.95, 0.84)) as Color
+			var wt_fog: float = float(_last_weather_state.get("fog_density", 0.00055))
+			var wt_amb_col: Color = _last_weather_state.get("ambient_color", Color(0.54, 0.70, 0.86)) as Color
+			var wt_amb_e: float = float(_last_weather_state.get("ambient_energy", 0.42))
+			var wt_exp: float = float(_last_weather_state.get("exposure", 0.92))
+			sky_zenith = sky_zenith.lerp(air_zenith, above_water_t)
+			sky_horizon = sky_horizon.lerp(air_horizon, above_water_t)
+			sky_nadir = sky_nadir.lerp(air_nadir, above_water_t)
+			sky_sun_glow = sky_sun_glow.lerp(air_sun_glow, above_water_t)
+			sky_sun_str = lerpf(sky_sun_str, lerpf(0.95, 0.35, wt_night) + wt_flash * 0.9, above_water_t)
+			env_air.background_color = env_air.background_color.lerp(air_horizon, above_water_t)
+			env_air.fog_light_color = env_air.fog_light_color.lerp(air_horizon, above_water_t)
+			env_air.fog_density = lerpf(env_air.fog_density, wt_fog, above_water_t)
+			env_air.volumetric_fog_density = lerpf(env_air.volumetric_fog_density, 0.0, above_water_t)
+			env_air.ambient_light_color = env_air.ambient_light_color.lerp(wt_amb_col, above_water_t)
+			env_air.ambient_light_energy = lerpf(env_air.ambient_light_energy, wt_amb_e, above_water_t)
+			env_air.tonemap_exposure = lerpf(env_air.tonemap_exposure, wt_exp, above_water_t)
+			sky_atten = lerpf(sky_atten, 1.0, above_water_t)
+		else:
+			var is_night: bool = (env_profile == EnvironmentProfile.NIGHT_DIVE)
+			var is_turbid: bool = (env_profile == EnvironmentProfile.TURBID_LAKE)
+			var air_zenith: Color = Color(0.025, 0.055, 0.13) if is_night else (Color(0.24, 0.36, 0.46) if is_turbid else Color(0.055, 0.24, 0.62))
+			var air_horizon: Color = Color(0.055, 0.095, 0.17) if is_night else (Color(0.46, 0.54, 0.58) if is_turbid else Color(0.38, 0.62, 0.82))
+			var air_nadir: Color = Color(0.012, 0.028, 0.064) if is_night else Color(0.012, 0.065, 0.16)
+			var air_sun_glow: Color = Color(0.45, 0.60, 0.84) if is_night else Color(1.0, 0.95, 0.84)
+			sky_zenith = sky_zenith.lerp(air_zenith, above_water_t)
+			sky_horizon = sky_horizon.lerp(air_horizon, above_water_t)
+			sky_nadir = sky_nadir.lerp(air_nadir, above_water_t)
+			sky_sun_glow = sky_sun_glow.lerp(air_sun_glow, above_water_t)
+			sky_sun_str = lerpf(sky_sun_str, 0.35 if is_night else 0.72, above_water_t)
+			env_air.background_color = env_air.background_color.lerp(air_horizon, above_water_t)
+			env_air.fog_light_color = env_air.fog_light_color.lerp(air_horizon, above_water_t)
+			env_air.fog_density = lerpf(env_air.fog_density, 0.0022 if is_turbid else 0.00055, above_water_t)
+			env_air.volumetric_fog_density = lerpf(env_air.volumetric_fog_density, 0.0, above_water_t)
+			env_air.ambient_light_color = env_air.ambient_light_color.lerp(Color(0.24, 0.32, 0.46) if is_night else Color(0.54, 0.70, 0.86), above_water_t)
+			env_air.ambient_light_energy = lerpf(env_air.ambient_light_energy, 0.24 if is_night else 0.42, above_water_t)
+			env_air.tonemap_exposure = lerpf(env_air.tonemap_exposure, 1.05 if is_night else 0.88, above_water_t)
+			sky_atten = lerpf(sky_atten, 1.0, above_water_t)
 
 	if _sky_mat != null:
 		_sky_mat.set_shader_parameter("zenith_color", sky_zenith)
@@ -2748,26 +3504,51 @@ func update_environment(rov_pos: Vector3, current_vec: Vector3, turbidity: float
 		_sky_mat.set_shader_parameter("sun_glow_color", sky_sun_glow)
 		_sky_mat.set_shader_parameter("sun_glow_strength", sky_sun_str)
 		_sky_mat.set_shader_parameter("depth_atten", sky_atten)
-		if sun_light != null:
+		_sky_mat.set_shader_parameter("above_water_t", above_water_t)
+		_sky_mat.set_shader_parameter("cloud_cover", wt_cloud)
+		_sky_mat.set_shader_parameter("night_factor", wt_night)
+		_sky_mat.set_shader_parameter("sim_time", _sim_time)
+		_sky_mat.set_shader_parameter("lightning_flash", wt_flash)
+		if use_wt:
+			_sky_mat.set_shader_parameter("sun_dir", wt_sun_dir.normalized())
+		elif sun_light != null:
 			_sky_mat.set_shader_parameter("sun_dir", sun_light.global_transform.basis.z.normalized())
 
 	if sun_light != null:
-		match env_profile:
-			EnvironmentProfile.NIGHT_DIVE:
-				sun_light.light_color = Color(0.55, 0.72, 0.90)
-				sun_light.light_energy = 0.02
-			EnvironmentProfile.TURBID_LAKE:
-				sun_light.light_color = Color(0.76, 0.72, 0.50)
-				sun_light.light_energy = lerpf(0.42, 0.04, lake_t)
-			EnvironmentProfile.COASTAL_REEF:
-				sun_light.light_color = Color(0.78, 0.94, 0.90).lerp(Color(0.16, 0.44, 0.48), depth_t)
-				sun_light.light_energy = lerpf(0.10, 1.54, sun_atten)
-			EnvironmentProfile.TEST_POOL:
-				sun_light.light_color = Color(0.86, 0.94, 0.98)
-				sun_light.light_energy = lerpf(0.95, 0.62, pool_t)
-			_:
-				sun_light.light_color = Color(0.80, 0.93, 1.0).lerp(Color(0.18, 0.42, 0.68), depth_t)
-				sun_light.light_energy = lerpf(0.12, 1.72, sun_atten)
+		if use_wt:
+			var wt_sun_e: float = float(_last_weather_state.get("sun_energy", 1.35))
+			var uw_dim: float = lerpf(sun_atten, 1.0, above_water_t)
+			var day_uw_mul: float = lerpf(1.0, 0.14, wt_night * (1.0 - above_water_t))
+			sun_light.light_color = wt_sun_col if above_water_t > 0.25 else wt_sun_col.lerp(Color(0.18, 0.42, 0.68), depth_t)
+			sun_light.light_energy = wt_sun_e * uw_dim * day_uw_mul
+			if wt_sun_dir.length_squared() > 0.01:
+				var s_look: Vector3 = -wt_sun_dir.normalized()
+				if absf(s_look.dot(Vector3.UP)) < 0.98:
+					sun_light.global_transform.basis = Basis.looking_at(s_look, Vector3.UP)
+		else:
+			match env_profile:
+				EnvironmentProfile.NIGHT_DIVE:
+					sun_light.light_color = Color(0.55, 0.72, 0.90)
+					sun_light.light_energy = 0.02
+				EnvironmentProfile.TURBID_LAKE:
+					sun_light.light_color = Color(0.76, 0.72, 0.50)
+					sun_light.light_energy = lerpf(0.42, 0.04, lake_t)
+				EnvironmentProfile.COASTAL_REEF:
+					sun_light.light_color = Color(0.78, 0.94, 0.90).lerp(Color(0.16, 0.44, 0.48), depth_t)
+					sun_light.light_energy = lerpf(0.10, 1.54, sun_atten)
+				EnvironmentProfile.TEST_POOL:
+					sun_light.light_color = Color(0.86, 0.94, 0.98)
+					sun_light.light_energy = lerpf(0.95, 0.62, pool_t)
+				_:
+					sun_light.light_color = Color(0.80, 0.93, 1.0).lerp(Color(0.18, 0.42, 0.68), depth_t)
+					sun_light.light_energy = lerpf(0.12, 1.72, sun_atten)
+			if above_water_t > 0.005 and env_profile != EnvironmentProfile.NIGHT_DIVE:
+				sun_light.light_color = sun_light.light_color.lerp(Color(1.0, 0.96, 0.88), above_water_t * 0.65)
+				sun_light.light_energy = lerpf(sun_light.light_energy, 1.45, above_water_t * 0.5)
+
+	if use_wt and env_node != null and env_node.environment != null and above_water_t < 0.95:
+		var env_uw_wt: Environment = env_node.environment
+		env_uw_wt.ambient_light_energy *= lerpf(1.0, 0.22, wt_night * (1.0 - above_water_t))
 
 	if bounce_light != null:
 		match env_profile:
@@ -2787,17 +3568,32 @@ func update_environment(rov_pos: Vector3, current_vec: Vector3, turbidity: float
 				bounce_light.light_color = Color(0.26, 0.52, 0.68).lerp(Color(0.07, 0.16, 0.28), depth_t)
 				bounce_light.light_energy = lerpf(0.02, 0.16, amb_atten)
 
+	if _god_rays_root != null and is_instance_valid(_god_rays_root):
+		var show_rays: bool = (env_profile == EnvironmentProfile.OPEN_SEA or env_profile == EnvironmentProfile.COASTAL_REEF) and dive_site_id != "havuz" and (above_water_t < 0.25) and (wt_night < 0.85)
+		_god_rays_root.visible = show_rays
 	if _god_ray_mat != null and (env_profile == EnvironmentProfile.OPEN_SEA or env_profile == EnvironmentProfile.COASTAL_REEF):
 		var base_op: float = 0.028 if env_profile == EnvironmentProfile.COASTAL_REEF else 0.036
 		var fade_d: float = 15.0 if env_profile == EnvironmentProfile.COASTAL_REEF else 18.0
-		_god_ray_mat.set_shader_parameter("opacity", lerpf(base_op, 0.0, clampf(depth_m / fade_d, 0.0, 1.0)) * (1.0 - above_water_t))
+		_god_ray_mat.set_shader_parameter("opacity", lerpf(base_op, 0.0, clampf(depth_m / fade_d, 0.0, 1.0)) * (1.0 - above_water_t) * (1.0 - wt_night * 0.9))
 
 	if _water_mat != null:
 		_water_mat.set_shader_parameter("wave_amp", wave_amplitude_m)
+		_water_mat.set_shader_parameter("sim_time", _sim_time)
+		_water_mat.set_shader_parameter("sun_dir", wt_sun_dir.normalized())
+		_water_mat.set_shader_parameter("sun_color", wt_sun_col)
+		_water_mat.set_shader_parameter("sun_specular_str", lerpf(1.25, 0.45, wt_night) + wt_flash * 1.1)
+		_water_mat.set_shader_parameter("cloud_cover", wt_cloud)
+		_water_mat.set_shader_parameter("night_factor", wt_night)
+		_water_mat.set_shader_parameter("sky_horizon_tint", wt_sky_hor)
+		_water_mat.set_shader_parameter("wind_dir", wt_wind_dir)
+		_water_mat.set_shader_parameter("wind_strength", wt_wind_str)
+		_water_mat.set_shader_parameter("rain_01", wt_rain)
 	if _seabed_mat != null:
 		_seabed_mat.set_shader_parameter("turbidity", get_effective_turbidity())
 	if _kelp_material != null:
 		_kelp_material.set_shader_parameter("current_vec", current_vec)
+	if open_ocean_streamer != null and is_instance_valid(open_ocean_streamer) and open_ocean_streamer.has_method("set_current_vec"):
+		open_ocean_streamer.call("set_current_vec", current_vec)
 
 	if marine_snow != null:
 		marine_snow.visible = (dive_site_id != "havuz") and (above_water_t < 0.75)

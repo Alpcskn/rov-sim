@@ -40,6 +40,8 @@ enum ThrusterSubRole {
 	SUBROLE_HOUSING = 1,
 	SUBROLE_PROPELLER = 2,
 	SUBROLE_CORE = 3,
+	SUBROLE_FASTENER = 4,
+	SUBROLE_BRACKET = 5,
 }
 
 const THRUSTER_BRAND_KEYWORDS: Array[Dictionary] = [
@@ -69,7 +71,23 @@ const MOTOR_CORE_KEYWORDS: PackedStringArray = [
 
 const MOTOR_HOUSING_KEYWORDS: PackedStringArray = [
 	"NOZZLE", "NOZUL", "SHROUD", "DUCT", "KORT", "HOUSING", "KORUMA", "GUARD",
+	"DIS_GOVDE", "DISGOVDE",
 	"MOTOR", "THRUST", "ITICI", "MITRAS", "UTRAS", "T200", "T500", "M100", "M200", "DEGZ",
+]
+
+const THRUSTER_SHELL_KEYWORDS: PackedStringArray = [
+	"DIS_GOVDE", "DISGOVDE", "NOZZLE", "NOZUL", "SHROUD", "DUCT", "KORT",
+]
+
+const BRACKET_KEYWORDS: PackedStringArray = [
+	"SABITLEME", "SABITLEYICI", "BRACKET", "BRAKET", "MOUNT", "TUTUCU",
+	"APARAT", "FLANS", "FLANGE", "PLAKA", "PLATE", "KELEPCE", "CLAMP",
+	"SUPPORT", "DESTEK", "HOLDER", "BURUN", "NOSE", "CAP", "KAPAK", "LEVHA",
+]
+
+const GENERIC_ASM_FOLDERS: PackedStringArray = [
+	"THRUSTERS", "MOTORS", "ITICILER", "PROPULSION", "ASSEMBLIES", "COMPONENTS",
+	"MOTORLAR", "ASSEMBLY", "MONTAJ", "ROOT",
 ]
 
 const MOTOR_PROP_KEYWORDS: PackedStringArray = [
@@ -90,12 +108,80 @@ const ENCLOSURE_SHELL_KEYWORDS: PackedStringArray = [
 
 const CHASSIS_PROTECT_KEYWORDS: PackedStringArray = [
 	"GOVDE", "HULL", "SASI", "FRAME", "CHASSIS", "KOPUK", "FOAM", "BUOY",
+	"SIGMA", "PROFIL", "HAZNE",
 	"KIZAK", "SKID", "TUP", "TUBE", "KAMERA", "CAMERA", "FPV", "LIGHT", "FENER", "SONAR", "DVL",
 ]
 
+const CADPBRPainterScript := preload("res://scripts/cad/cad_pbr_painter.gd")
+
+const ENCLOSURE_CAP_KEYWORDS: PackedStringArray = [
+	"KAPAK", "CAP", "ENDCAP", "FLANS", "FLANGE", "DOME", "KUBBE", "ORING", "O_RING", "CONTA", "LINER", "TAPA", "PENETRATOR",
+]
+
+
+static func decode_iso10303_escapes(raw_name: String) -> String:
+	var s: String = raw_name
+	if s.find("\\X") >= 0 or s.find("\\x") >= 0:
+		var rx4 := RegEx.new()
+		rx4.compile("(?i)\\\\X4\\\\([0-9A-Fa-f\\s]+)\\\\X0\\\\")
+		for m in rx4.search_all(s):
+			var hx: String = m.get_string(1).replace(" ", "").replace("\t", "").replace("\r", "").replace("\n", "")
+			var decoded: String = ""
+			if hx.length() > 0 and hx.length() % 8 == 0:
+				var k: int = 0
+				while k < hx.length():
+					var cp: int = ("0x" + hx.substr(k, 8)).hex_to_int()
+					decoded += String.chr(cp)
+					k += 8
+			s = s.replace(m.get_string(0), decoded)
+
+		var rx2 := RegEx.new()
+		rx2.compile("(?i)\\\\X2\\\\([0-9A-Fa-f\\s]+)\\\\X0\\\\")
+		for m in rx2.search_all(s):
+			var hx2: String = m.get_string(1).replace(" ", "").replace("\t", "").replace("\r", "").replace("\n", "")
+			var decoded2: String = ""
+			if hx2.length() > 0 and hx2.length() % 4 == 0:
+				var k2: int = 0
+				while k2 < hx2.length():
+					var cp2: int = ("0x" + hx2.substr(k2, 4)).hex_to_int()
+					decoded2 += String.chr(cp2)
+					k2 += 4
+			s = s.replace(m.get_string(0), decoded2)
+
+		var rx1 := RegEx.new()
+		rx1.compile("(?i)\\\\X\\\\([0-9A-Fa-f]{2})")
+		for m in rx1.search_all(s):
+			var cp1: int = ("0x" + m.get_string(1)).hex_to_int()
+			s = s.replace(m.get_string(0), String.chr(cp1))
+
+	if s.find("\r") >= 0 or s.find("\n") >= 0 or s.find("\t") >= 0:
+		s = s.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+		while s.find("  ") >= 0:
+			s = s.replace("  ", " ")
+	return s.strip_edges()
+
+
+static func is_generic_body_name(u_seg: String) -> bool:
+	var t: String = u_seg.strip_edges()
+	var colon_i: int = t.find(":")
+	if colon_i >= 0:
+		t = t.substr(0, colon_i).strip_edges()
+	# Strip trailing digits
+	while t.length() > 0 and t.unicode_at(t.length() - 1) >= 48 and t.unicode_at(t.length() - 1) <= 57:
+		t = t.substr(0, t.length() - 1)
+	return t in ["GOVDE", "BODY", "SOLID", "PART", "SHELL", "COMPONENT", "BILESEN", "PARCA", "COMPOUND"]
+
+
+static func _is_generic_asm_folder(u_seg: String) -> bool:
+	var t: String = u_seg.strip_edges()
+	var colon_i: int = t.find(":")
+	if colon_i >= 0:
+		t = t.substr(0, colon_i).strip_edges()
+	return t in GENERIC_ASM_FOLDERS
+
 
 static func normalize_cad_name(raw_name: String) -> String:
-	var s: String = raw_name
+	var s: String = decode_iso10303_escapes(raw_name)
 	# Turkish diacritics -> clean ASCII uppercase before keyword matching
 	var repl: Dictionary = {
 		"ı": "I", "İ": "I", "i": "I",
@@ -152,19 +238,53 @@ static func detect_thruster_brand(part_name: String) -> String:
 
 
 static func detect_thruster_subrole(part_name: String) -> int:
-	var u_full: String = normalize_cad_name(part_name)
-	var u_leaf: String = normalize_cad_name(_leaf_name(part_name))
-	# Order matters: Propeller and Core checked on leaf name first so "Mitras_Motor_1/Pervane" -> PROPELLER!
-	if _contains_any(u_leaf, MOTOR_PROP_KEYWORDS):
-		return ThrusterSubRole.SUBROLE_PROPELLER
-	if _contains_any(u_leaf, MOTOR_CORE_KEYWORDS):
+	var clean: String = decode_iso10303_escapes(part_name)
+	var segs: PackedStringArray = clean.split("/", false)
+	if segs.is_empty():
+		return ThrusterSubRole.SUBROLE_NONE
+
+	var u_leaf: String = normalize_cad_name(segs[segs.size() - 1])
+	var u_near: String = normalize_cad_name(segs[segs.size() - 2]) if segs.size() >= 2 else ""
+	var leaf_is_generic: bool = is_generic_body_name(u_leaf)
+	var u_primary: String = u_near if (leaf_is_generic and not u_near.is_empty()) else u_leaf
+	var u_check: String = (u_primary + " " + u_leaf) if (leaf_is_generic and not u_near.is_empty()) else u_leaf
+
+	# 1) Fasteners checked FIRST on leaf/nearest parent so "Mitras:1/Broşlu Vida/Gövde1" -> FASTENER!
+	if _contains_any(u_check, FASTENER_KEYWORDS) or _has_metric_thread_token(u_check):
+		return ThrusterSubRole.SUBROLE_FASTENER
+
+	# 2) Brackets / mounts / flanges / caps / nose cones BEFORE motor keywords!
+	#    ("X dikey motor sabitleme", "krom-aparat", "kucuk_on_burun", "Flanş M1" -> BRACKET!)
+	if _contains_any(u_check, BRACKET_KEYWORDS):
+		return ThrusterSubRole.SUBROLE_BRACKET
+
+	# 3) Internal motor core (stator, rotor, magnet, coil, bearing, shaft)
+	if _contains_any(u_check, MOTOR_CORE_KEYWORDS):
 		return ThrusterSubRole.SUBROLE_CORE
-	if _contains_any(u_leaf, MOTOR_HOUSING_KEYWORDS) or _contains_any(u_full, MOTOR_HOUSING_KEYWORDS):
-		# Re-check full name in case propeller/core keyword was in parent path
-		if _contains_any(u_full, MOTOR_PROP_KEYWORDS):
-			return ThrusterSubRole.SUBROLE_PROPELLER
-		if _contains_any(u_full, MOTOR_CORE_KEYWORDS):
+
+	# 4) Propeller / blades / impeller
+	if _contains_any(u_check, MOTOR_PROP_KEYWORDS):
+		return ThrusterSubRole.SUBROLE_PROPELLER
+
+	# 5) Explicit nozzle / shroud / outer thruster shell
+	if _contains_any(u_check, THRUSTER_SHELL_KEYWORDS):
+		return ThrusterSubRole.SUBROLE_HOUSING
+
+	# 6) Thruster housing fallback if leaf/nearest parent directly names motor/brand
+	if _contains_any(u_check, MOTOR_HOUSING_KEYWORDS):
+		return ThrusterSubRole.SUBROLE_HOUSING
+
+	# 7) Check remaining ancestor segments (excluding root if it matches bracket/fastener/prop/core)
+	var u_full: String = normalize_cad_name(clean)
+	if _contains_any(u_full, MOTOR_HOUSING_KEYWORDS):
+		if _contains_any(u_near, FASTENER_KEYWORDS) or _has_metric_thread_token(u_near):
+			return ThrusterSubRole.SUBROLE_FASTENER
+		if _contains_any(u_near, BRACKET_KEYWORDS):
+			return ThrusterSubRole.SUBROLE_BRACKET
+		if _contains_any(u_near, MOTOR_CORE_KEYWORDS):
 			return ThrusterSubRole.SUBROLE_CORE
+		if _contains_any(u_near, MOTOR_PROP_KEYWORDS):
+			return ThrusterSubRole.SUBROLE_PROPELLER
 		return ThrusterSubRole.SUBROLE_HOUSING
 	return ThrusterSubRole.SUBROLE_NONE
 
@@ -218,8 +338,11 @@ static func classify_parts(parts: Array[Dictionary], hull_aabb: AABB) -> Diction
 			shell_candidates.append(i)
 
 		# --- LAYER 1: Micro Fasteners (Bolts, Screws, Nuts, Washers, O-Rings) ---
-		var is_fastener_name: bool = _contains_any(u_leaf, FASTENER_KEYWORDS) or _has_metric_thread_token(u_leaf)
-		# Also check parent path if part is small (< 0.03 L)
+		var is_fastener_name: bool = (
+			sub_role == ThrusterSubRole.SUBROLE_FASTENER
+			or _contains_any(u_leaf, FASTENER_KEYWORDS)
+			or _has_metric_thread_token(u_leaf)
+		)
 		if not is_fastener_name and vol_l < 0.03 and _contains_any(u_full, FASTENER_KEYWORDS):
 			is_fastener_name = true
 		var is_fastener_geom: bool = (
@@ -441,8 +564,11 @@ static func compute_wetted_and_enclosed_mass_balance(parts: Array[Dictionary], w
 		cog_acc += cent * mass_i
 
 		if role == PhysicsRole.WETTED_EXTERIOR:
-			wetted_vol_l += vol_l
-			cob_acc += cent * vol_l
+			var disp_l: float = vol_l
+			if bool(p.get("is_hollow_enclosure", false)):
+				disp_l = maxf(vol_l, float(p.get("outer_displacement_l", 0.0)))
+			wetted_vol_l += disp_l
+			cob_acc += cent * disp_l
 		elif role == PhysicsRole.ENCLOSED_MASS_ONLY:
 			enclosed_mass_kg += mass_i
 		else:
@@ -470,28 +596,37 @@ static func cluster_thruster_assemblies(parts: Array[Dictionary], hull_aabb: AAB
 	var hull_max_dim: float = maxf(0.20, maxf(hull_aabb.size.x, maxf(hull_aabb.size.y, hull_aabb.size.z)))
 	var max_part_dim_guard: float = hull_max_dim * 0.38
 
-	# Identify candidate thruster parts (excluding oversized main chassis parts)
+	# Identify candidate thruster parts (strictly EXCLUDING fasteners, brackets & oversized chassis!)
 	var cand_indices: Array[int] = []
 	for i in range(n):
 		var p: Dictionary = parts[i]
-		var sr: int = int(p.get("sub_role", detect_thruster_subrole(str(p.get("name", "")))))
-		if sr == ThrusterSubRole.SUBROLE_NONE:
+		var pname: String = str(p.get("name", ""))
+		var sr: int = detect_thruster_subrole(pname)
+		p["sub_role"] = sr
+		if sr not in [ThrusterSubRole.SUBROLE_HOUSING, ThrusterSubRole.SUBROLE_PROPELLER, ThrusterSubRole.SUBROLE_CORE]:
 			continue
 		var sz: Vector3 = p.get("size", Vector3.ZERO) as Vector3
 		var max_d: float = maxf(sz.x, maxf(sz.y, sz.z))
-		if max_d > max_part_dim_guard:
+		if max_d > minf(max_part_dim_guard, 0.28):
 			continue
 		cand_indices.append(i)
 
 	if cand_indices.is_empty():
 		return []
 
-	# Union-Find over cand_indices (indexed 0..cand_indices.size()-1)
+	# Non-transitive Union-Find over cand_indices (tracks asm_keys set per component!)
 	var m: int = cand_indices.size()
 	var uf_parent: PackedInt32Array = PackedInt32Array()
 	uf_parent.resize(m)
+	var comp_asm_keys: Array[Dictionary] = []
+	comp_asm_keys.resize(m)
 	for k in range(m):
 		uf_parent[k] = k
+		var d_set: Dictionary = {}
+		var ak: String = _extract_thruster_asm_root(str(parts[cand_indices[k]].get("name", "")))
+		if not ak.is_empty():
+			d_set[ak] = true
+		comp_asm_keys[k] = d_set
 
 	# STAGE 1: STEP Sub-Assembly Prefix Grouping (<SubAsm>/Nozul + <SubAsm>/Pervane + <SubAsm>/Stator)
 	var asm_bucket: Dictionary = {}
@@ -501,24 +636,41 @@ static func cluster_thruster_assemblies(parts: Array[Dictionary], hull_aabb: AAB
 		var asm_key: String = _extract_thruster_asm_root(pname)
 		if not asm_key.is_empty():
 			if asm_bucket.has(asm_key):
-				_uf_union(uf_parent, int(asm_bucket[asm_key]), k)
+				var ra: int = _uf_find(uf_parent, int(asm_bucket[asm_key]))
+				var rb: int = _uf_find(uf_parent, k)
+				if ra != rb:
+					uf_parent[rb] = ra
+					comp_asm_keys[ra].merge(comp_asm_keys[rb], true)
 			else:
 				asm_bucket[asm_key] = k
 
-	# STAGE 2: 9.5 cm Euclidean Centroid Proximity Union-Find
+	# STAGE 2: 9.5 cm Euclidean Centroid Proximity Union-Find (NON-TRANSITIVE!)
+	# Refuse merging two components that carry distinct non-empty motor asm_keys,
+	# even across unnamed orphan intermediates!
 	for a in range(m):
-		var pa: Dictionary = parts[cand_indices[a]]
-		var ca: Vector3 = pa.get("centroid", Vector3.ZERO) as Vector3
-		var asm_a: String = _extract_thruster_asm_root(str(pa.get("name", "")))
+		var ca: Vector3 = parts[cand_indices[a]].get("centroid", Vector3.ZERO) as Vector3
 		for b in range(a + 1, m):
-			var pb: Dictionary = parts[cand_indices[b]]
-			var asm_b: String = _extract_thruster_asm_root(str(pb.get("name", "")))
-			# Never merge two DIFFERENT explicitly named sub-assemblies!
-			if not asm_a.is_empty() and not asm_b.is_empty() and asm_a != asm_b:
+			var ra: int = _uf_find(uf_parent, a)
+			var rb: int = _uf_find(uf_parent, b)
+			if ra == rb:
 				continue
-			var cb: Vector3 = pb.get("centroid", Vector3.ZERO) as Vector3
+			var ka_set: Dictionary = comp_asm_keys[ra]
+			var kb_set: Dictionary = comp_asm_keys[rb]
+			if not ka_set.is_empty() and not kb_set.is_empty():
+				var conflict: bool = false
+				for k1 in ka_set.keys():
+					for k2 in kb_set.keys():
+						if k1 != k2:
+							conflict = true
+							break
+					if conflict:
+						break
+				if conflict:
+					continue
+			var cb: Vector3 = parts[cand_indices[b]].get("centroid", Vector3.ZERO) as Vector3
 			if ca.distance_to(cb) <= 0.095:
-				_uf_union(uf_parent, a, b)
+				uf_parent[rb] = ra
+				comp_asm_keys[ra].merge(comp_asm_keys[rb], true)
 
 	# Collect raw groups
 	var groups: Dictionary = {}
@@ -541,46 +693,55 @@ static func cluster_thruster_assemblies(parts: Array[Dictionary], hull_aabb: AAB
 			member_indices.append(int(x))
 
 		var housing_idx: int = -1
-		var prop_idx: int = -1
+		var prop_indices: Array[int] = []
 		var hidden_cores: Array[int] = []
 		var brand: String = "T200"
-		var best_housing_vol: float = -1.0
+		var best_housing_score: float = -1.0
 
 		for pidx in member_indices:
 			var p: Dictionary = parts[pidx]
 			var pname: String = str(p.get("name", ""))
 			var b: String = detect_thruster_brand(pname)
-			if b != "T200" or brand == "T200":
-				if b != "T200":
-					brand = b
+			if b != "T200":
+				brand = b
 			var sr: int = int(p.get("sub_role", detect_thruster_subrole(pname)))
 			var vol_l: float = float(p.get("volume_liters", 0.0))
 			if sr == ThrusterSubRole.SUBROLE_HOUSING:
-				if vol_l > best_housing_vol:
-					best_housing_vol = vol_l
+				var hscore: float = _housing_part_score(pname, vol_l)
+				if hscore > best_housing_score:
+					best_housing_score = hscore
 					housing_idx = pidx
 			elif sr == ThrusterSubRole.SUBROLE_PROPELLER:
-				prop_idx = pidx
+				prop_indices.append(pidx)
 			elif sr == ThrusterSubRole.SUBROLE_CORE:
 				hidden_cores.append(pidx)
 
-		# Fallback: if no explicit housing found, pick largest visible member
+		# Fallback: if no explicit housing found, pick best non-fastener/non-bracket member
 		if housing_idx < 0:
 			for pidx in member_indices:
+				var pname_fb: String = str(parts[pidx].get("name", ""))
+				var sr_fb: int = int(parts[pidx].get("sub_role", detect_thruster_subrole(pname_fb)))
+				if sr_fb in [ThrusterSubRole.SUBROLE_FASTENER, ThrusterSubRole.SUBROLE_BRACKET]:
+					continue
 				var vol_l: float = float(parts[pidx].get("volume_liters", 0.0))
-				if vol_l > best_housing_vol:
-					best_housing_vol = vol_l
+				var hscore_fb: float = _housing_part_score(pname_fb, vol_l)
+				if hscore_fb > best_housing_score:
+					best_housing_score = hscore_fb
 					housing_idx = pidx
 
 		# STAGE 3: Absorb unnamed small inner propeller (< 0.08 L within <= 4.5 cm of housing centroid)
-		if prop_idx < 0 and housing_idx >= 0:
+		if prop_indices.is_empty() and housing_idx >= 0:
 			var h_cent: Vector3 = parts[housing_idx].get("centroid", Vector3.ZERO) as Vector3
 			var best_d: float = 0.045
+			var absorbed_prop: int = -1
 			for cand_i in range(n):
 				if assigned_parts.has(cand_i):
 					continue
 				var cp: Dictionary = parts[cand_i]
 				if int(cp.get("vis_class", 0)) == PartVisClass.HIDE_FASTENER:
+					continue
+				var csr: int = int(cp.get("sub_role", detect_thruster_subrole(str(cp.get("name", "")))))
+				if csr in [ThrusterSubRole.SUBROLE_FASTENER, ThrusterSubRole.SUBROLE_BRACKET]:
 					continue
 				var cvol: float = float(cp.get("volume_liters", 0.0))
 				if cvol <= 0.0005 or cvol >= 0.08:
@@ -591,47 +752,150 @@ static func cluster_thruster_assemblies(parts: Array[Dictionary], hull_aabb: AAB
 				var d: float = (cp.get("centroid", Vector3.ZERO) as Vector3).distance_to(h_cent)
 				if d <= best_d:
 					best_d = d
-					prop_idx = cand_i
-			if prop_idx >= 0:
-				member_indices.append(prop_idx)
-				assigned_parts[prop_idx] = true
-				parts[prop_idx]["sub_role"] = ThrusterSubRole.SUBROLE_PROPELLER
-				parts[prop_idx]["render_visible"] = true
-				parts[prop_idx]["vis_class"] = PartVisClass.KEEP_VISIBLE
+					absorbed_prop = cand_i
+			if absorbed_prop >= 0:
+				member_indices.append(absorbed_prop)
+				assigned_parts[absorbed_prop] = true
+				parts[absorbed_prop]["sub_role"] = ThrusterSubRole.SUBROLE_PROPELLER
+				parts[absorbed_prop]["render_visible"] = true
+				parts[absorbed_prop]["vis_class"] = PartVisClass.KEEP_VISIBLE
+				prop_indices.append(absorbed_prop)
 
-		var cluster: Dictionary = _finalize_thruster_cluster(clusters.size(), member_indices, housing_idx, prop_idx, hidden_cores, brand, parts)
+		var primary_prop_idx: int = prop_indices[0] if not prop_indices.is_empty() else -1
+		var cluster: Dictionary = _finalize_thruster_cluster(clusters.size(), member_indices, housing_idx, primary_prop_idx, hidden_cores, brand, parts, prop_indices)
 		clusters.append(cluster)
 
 	# Auto-sort clusters in standard ArduSub order (M1..M12)!
 	auto_number_clusters_ardusub(clusters)
+
+	# Pass 2: Auto-detect mounting bracket / plate direction around each thruster axis
+	# (uses full all_thruster_part_set so neighboring motors never pollute plate detection)
+	var all_thruster_part_set: Dictionary = {}
+	for cl in clusters:
+		for mi in (cl.get("member_indices", []) as Array):
+			all_thruster_part_set[int(mi)] = true
+	for cl in clusters:
+		var member_set: Dictionary = {}
+		for mi in (cl.get("member_indices", []) as Array):
+			member_set[int(mi)] = true
+		var pos_a: Array = cl.get("position", [0.0, 0.0, 0.0])
+		var dir_a: Array = cl.get("thrust_dir", [0.0, 0.0, -1.0])
+		var rot_a: Array = cl.get("rotation_deg", [0.0, 0.0, 0.0])
+		var h_name: String = str(cl.get("housing_part", ""))
+		var m_names: Array = cl.get("member_names", []) as Array
+		var asm_root: String = _extract_thruster_asm_root(h_name if not h_name.is_empty() else (str(m_names[0]) if not m_names.is_empty() else ""))
+		var m_res: Dictionary = estimate_thruster_mount_dir(
+			Vector3(float(pos_a[0]), float(pos_a[1]), float(pos_a[2])),
+			Vector3(float(dir_a[0]), float(dir_a[1]), float(dir_a[2])),
+			asm_root,
+			member_set,
+			parts,
+			all_thruster_part_set
+		)
+		var mdir: Vector3 = m_res["mount_dir"] as Vector3
+		var bnames: Array[String] = m_res["bracket_part_names"] as Array[String]
+		var roll_z: float = compute_roll_deg_for_mount_dir(float(rot_a[0]), float(rot_a[1]), mdir)
+		cl["rotation_deg"] = [float(rot_a[0]), float(rot_a[1]), roll_z]
+		cl["mount_dir"] = [mdir.x, mdir.y, mdir.z]
+		cl["bracket_part_names"] = bnames
 	return clusters
+
+
+static func _housing_part_score(part_name: String, vol_l: float) -> float:
+	var clean: String = decode_iso10303_escapes(part_name)
+	var segs: PackedStringArray = clean.split("/", false)
+	var u_leaf: String = normalize_cad_name(segs[segs.size() - 1]) if not segs.is_empty() else ""
+	var u_near: String = normalize_cad_name(segs[segs.size() - 2]) if segs.size() >= 2 else ""
+	var u_check: String = u_near if (is_generic_body_name(u_leaf) and not u_near.is_empty()) else u_leaf
+	var score: float = clampf(vol_l * 10.0, 0.0, 9.9)
+	if _contains_any(u_check, FASTENER_KEYWORDS) or _contains_any(u_check, BRACKET_KEYWORDS):
+		return score - 1000.0
+	if _contains_any(u_check, THRUSTER_SHELL_KEYWORDS) or _contains_any(u_leaf, THRUSTER_SHELL_KEYWORDS):
+		score += 1000.0
+	elif _contains_any(u_check, MOTOR_HOUSING_KEYWORDS):
+		score += 100.0
+	elif _contains_any(u_check, MOTOR_CORE_KEYWORDS):
+		score += 10.0
+	return score
+
+
+static func _is_chassis_protected_for_grab(part_name: String) -> bool:
+	var sr: int = detect_thruster_subrole(part_name)
+	if sr in [ThrusterSubRole.SUBROLE_HOUSING, ThrusterSubRole.SUBROLE_PROPELLER, ThrusterSubRole.SUBROLE_CORE]:
+		return false
+	var clean: String = decode_iso10303_escapes(part_name)
+	var segs: PackedStringArray = clean.split("/", false)
+	var u_leaf: String = normalize_cad_name(segs[segs.size() - 1]) if not segs.is_empty() else ""
+	var u_near: String = normalize_cad_name(segs[segs.size() - 2]) if segs.size() >= 2 else ""
+	var check_str: String = u_near if (is_generic_body_name(u_leaf) and not u_near.is_empty()) else u_leaf
+	return _contains_any(check_str, CHASSIS_PROTECT_KEYWORDS) or _contains_any(u_near, CHASSIS_PROTECT_KEYWORDS)
 
 
 ## STAGE 4: 1-Click 3D Sphere Grab (8.5 cm sphere around clicked point in Workshop!)
 static func grab_thruster_sphere(click_pos: Vector3, parts: Array[Dictionary], hull_aabb: AABB, radius_m: float = 0.085) -> Dictionary:
 	var hull_max_dim: float = maxf(0.20, maxf(hull_aabb.size.x, maxf(hull_aabb.size.y, hull_aabb.size.z)))
-	var max_dim_guard: float = hull_max_dim * 0.38
+	var max_dim_guard: float = minf(hull_max_dim * 0.38, 0.28)
 	var members: Array[int] = []
 
+	# First find the closest clicked part; if it belongs to a named thruster asm_root, prefer that subtree!
+	var nearest_idx: int = -1
+	var nearest_d: float = radius_m
 	for i in range(parts.size()):
 		var p: Dictionary = parts[i]
 		var sz: Vector3 = p.get("size", Vector3.ZERO) as Vector3
 		if maxf(sz.x, maxf(sz.y, sz.z)) > max_dim_guard:
 			continue
-		if _contains_any(normalize_cad_name(str(p.get("name", ""))), CHASSIS_PROTECT_KEYWORDS):
+		if _is_chassis_protected_for_grab(str(p.get("name", ""))):
 			continue
-		var c: Vector3 = p.get("centroid", Vector3.ZERO) as Vector3
-		if c.distance_to(click_pos) <= radius_m:
-			members.append(i)
+		var d: float = (p.get("centroid", Vector3.ZERO) as Vector3).distance_to(click_pos)
+		if d <= nearest_d:
+			nearest_d = d
+			nearest_idx = i
+
+	var target_asm_root: String = ""
+	if nearest_idx >= 0:
+		target_asm_root = _extract_thruster_asm_root(str(parts[nearest_idx].get("name", "")))
+		if not target_asm_root.is_empty():
+			for i in range(parts.size()):
+				var p: Dictionary = parts[i]
+				var pname: String = str(p.get("name", ""))
+				if _extract_thruster_asm_root(pname) != target_asm_root:
+					continue
+				var sz: Vector3 = p.get("size", Vector3.ZERO) as Vector3
+				if maxf(sz.x, maxf(sz.y, sz.z)) > max_dim_guard:
+					continue
+				if _is_chassis_protected_for_grab(pname):
+					continue
+				var sr_a: int = int(p.get("sub_role", detect_thruster_subrole(pname)))
+				if sr_a in [ThrusterSubRole.SUBROLE_FASTENER, ThrusterSubRole.SUBROLE_BRACKET]:
+					continue
+				members.append(i)
+
+	# Fallback to pure sphere capture when no named asm_root subtree matched
+	if members.is_empty():
+		for i in range(parts.size()):
+			var p: Dictionary = parts[i]
+			var pname: String = str(p.get("name", ""))
+			var sz: Vector3 = p.get("size", Vector3.ZERO) as Vector3
+			if maxf(sz.x, maxf(sz.y, sz.z)) > max_dim_guard:
+				continue
+			if _is_chassis_protected_for_grab(pname):
+				continue
+			var sr_s: int = int(p.get("sub_role", detect_thruster_subrole(pname)))
+			if sr_s in [ThrusterSubRole.SUBROLE_FASTENER, ThrusterSubRole.SUBROLE_BRACKET]:
+				continue
+			var c: Vector3 = p.get("centroid", Vector3.ZERO) as Vector3
+			if c.distance_to(click_pos) <= radius_m:
+				members.append(i)
 
 	if members.is_empty():
 		return {}
 
 	var housing_idx: int = -1
-	var prop_idx: int = -1
+	var prop_indices: Array[int] = []
 	var hidden_cores: Array[int] = []
 	var brand: String = "T200"
-	var largest_vol: float = -1.0
+	var best_h_score: float = -10000.0
 	var smallest_vis_vol: float = 1e9
 
 	for pidx in members:
@@ -645,22 +909,51 @@ static func grab_thruster_sphere(click_pos: Vector3, parts: Array[Dictionary], h
 		if sr == ThrusterSubRole.SUBROLE_CORE:
 			hidden_cores.append(pidx)
 		elif sr == ThrusterSubRole.SUBROLE_PROPELLER:
-			prop_idx = pidx
-		elif v > largest_vol:
-			largest_vol = v
-			housing_idx = pidx
+			prop_indices.append(pidx)
+		else:
+			var hs: float = _housing_part_score(pname, v)
+			if hs > best_h_score:
+				best_h_score = hs
+				housing_idx = pidx
 
 	# If multiple visible members and no named propeller, smaller inner member becomes propeller!
-	if prop_idx < 0 and members.size() >= 2:
+	if prop_indices.is_empty() and members.size() >= 2 and housing_idx >= 0:
+		var h_vol: float = float(parts[housing_idx].get("volume_liters", 0.0))
+		var best_p: int = -1
 		for pidx in members:
 			if pidx == housing_idx or pidx in hidden_cores:
 				continue
 			var v: float = float(parts[pidx].get("volume_liters", 0.0))
-			if v < smallest_vis_vol and v < largest_vol * 0.7:
+			if v < smallest_vis_vol and v < h_vol * 0.7:
 				smallest_vis_vol = v
-				prop_idx = pidx
+				best_p = pidx
+		if best_p >= 0:
+			prop_indices.append(best_p)
 
-	return _finalize_thruster_cluster(0, members, housing_idx, prop_idx, hidden_cores, brand, parts)
+	var primary_prop_idx: int = prop_indices[0] if not prop_indices.is_empty() else -1
+	var grabbed: Dictionary = _finalize_thruster_cluster(0, members, housing_idx, primary_prop_idx, hidden_cores, brand, parts, prop_indices)
+	var g_set: Dictionary = {}
+	for gi in members:
+		g_set[gi] = true
+	var g_pos_a: Array = grabbed.get("position", [0.0, 0.0, 0.0])
+	var g_dir_a: Array = grabbed.get("thrust_dir", [0.0, 0.0, -1.0])
+	var g_rot_a: Array = grabbed.get("rotation_deg", [0.0, 0.0, 0.0])
+	var g_hname: String = str(grabbed.get("housing_part", ""))
+	var g_mnames: Array = grabbed.get("member_names", []) as Array
+	var g_asm: String = _extract_thruster_asm_root(g_hname if not g_hname.is_empty() else (str(g_mnames[0]) if not g_mnames.is_empty() else ""))
+	var gm_res: Dictionary = estimate_thruster_mount_dir(
+		Vector3(float(g_pos_a[0]), float(g_pos_a[1]), float(g_pos_a[2])),
+		Vector3(float(g_dir_a[0]), float(g_dir_a[1]), float(g_dir_a[2])),
+		g_asm,
+		g_set,
+		parts,
+		g_set
+	)
+	var g_mdir: Vector3 = gm_res["mount_dir"] as Vector3
+	grabbed["rotation_deg"] = [float(g_rot_a[0]), float(g_rot_a[1]), compute_roll_deg_for_mount_dir(float(g_rot_a[0]), float(g_rot_a[1]), g_mdir)]
+	grabbed["mount_dir"] = [g_mdir.x, g_mdir.y, g_mdir.z]
+	grabbed["bracket_part_names"] = gm_res["bracket_part_names"] as Array[String]
+	return grabbed
 
 
 static func _finalize_thruster_cluster(
@@ -670,7 +963,8 @@ static func _finalize_thruster_cluster(
 	prop_idx: int,
 	hidden_cores: Array[int],
 	brand: String,
-	parts: Array[Dictionary]
+	parts: Array[Dictionary],
+	prop_part_indices_in: Array[int] = []
 ) -> Dictionary:
 	# Compute combined cluster centroid (favoring housing + propeller)
 	var pos_acc := Vector3.ZERO
@@ -679,6 +973,13 @@ static func _finalize_thruster_cluster(
 	var has_aabb: bool = false
 	var member_names: Array[String] = []
 	var hidden_core_names: Array[String] = []
+	var prop_indices: Array[int] = prop_part_indices_in.duplicate()
+	if prop_indices.is_empty() and prop_idx >= 0:
+		prop_indices.append(prop_idx)
+	var prop_names: Array[String] = []
+	for pid in prop_indices:
+		if pid >= 0 and pid < parts.size():
+			prop_names.append(str(parts[pid].get("name", "")))
 
 	for pidx in member_indices:
 		var p: Dictionary = parts[pidx]
@@ -691,7 +992,7 @@ static func _finalize_thruster_cluster(
 			c_aabb = c_aabb.merge(pa)
 		var w: float = maxf(0.01, float(p.get("volume_liters", 0.05)))
 		if pidx == housing_idx:
-			w *= 2.5
+			w *= 4.0
 		pos_acc += (p.get("centroid", pa.get_center()) as Vector3) * w
 		w_acc += w
 
@@ -708,7 +1009,7 @@ static func _finalize_thruster_cluster(
 	var rot_deg: Vector3 = thrust_dir_to_euler_deg(axis_dir)
 
 	var housing_name: String = str(parts[housing_idx].get("name", "")) if housing_idx >= 0 else ""
-	var prop_name: String = str(parts[prop_idx].get("name", "")) if prop_idx >= 0 else ""
+	var prop_name: String = prop_names[0] if not prop_names.is_empty() else (str(parts[prop_idx].get("name", "")) if prop_idx >= 0 else "")
 	var asm_root: String = _extract_thruster_asm_root(housing_name if not housing_name.is_empty() else (member_names[0] if not member_names.is_empty() else ""))
 
 	return {
@@ -719,6 +1020,8 @@ static func _finalize_thruster_cluster(
 		"housing_part": housing_name,
 		"propeller_part_idx": prop_idx,
 		"propeller_part": prop_name,
+		"prop_part_indices": prop_indices,
+		"prop_part_names": prop_names,
 		"hidden_core_indices": hidden_cores,
 		"hidden_parts": hidden_core_names,
 		"member_indices": member_indices,
@@ -732,16 +1035,28 @@ static func _finalize_thruster_cluster(
 
 
 static func _extract_thruster_asm_root(full_name: String) -> String:
-	var segs: PackedStringArray = full_name.split("/", false)
+	var clean: String = decode_iso10303_escapes(full_name)
+	var segs: PackedStringArray = clean.split("/", false)
 	if segs.size() <= 1:
 		return ""
-	# Prefer the segment closest to root that mentions a thruster/motor/brand!
-	for seg in segs:
+	var non_leaf_count: int = segs.size() - 1
+	# Skip generic folder wrappers (Thrusters, Motors, Iticiler, Propulsion, Assemblies, Components)
+	# and prefer the first non-generic thruster/motor instance segment!
+	for i in range(non_leaf_count):
+		var seg: String = segs[i]
 		var u: String = normalize_cad_name(seg)
-		if _contains_any(u, MOTOR_HOUSING_KEYWORDS):
-			if seg != segs[segs.size() - 1]:
-				return seg
-	return segs[0]
+		if _is_generic_asm_folder(u):
+			continue
+		if _contains_any(u, BRACKET_KEYWORDS) or _contains_any(u, FASTENER_KEYWORDS):
+			continue
+		if _contains_any(u, MOTOR_HOUSING_KEYWORDS) or _contains_any(u, THRUSTER_SHELL_KEYWORDS):
+			return seg
+	for i in range(non_leaf_count):
+		var seg2: String = segs[i]
+		var u2: String = normalize_cad_name(seg2)
+		if not _is_generic_asm_folder(u2):
+			return seg2
+	return ""
 
 
 ## ---------------------------------------------------------------------------
@@ -930,6 +1245,151 @@ static func thrust_dir_to_euler_deg(thrust_dir: Vector3) -> Vector3:
 	return Vector3(rad_to_deg(pitch_rad), rad_to_deg(yaw_rad), 0.0)
 
 
+## Compute Roll Z (degrees around local -Z thrust axis) so local +Y (the mounting
+## bracket side in ALL ROVLab Blender thruster GLBs) aligns with mount_dir in ROV space.
+## Because Godot's default EULER_ORDER_YXZ applies R_z first, Roll Z NEVER changes thrust direction!
+static func compute_roll_deg_for_mount_dir(pitch_deg: float, yaw_deg: float, mount_dir: Vector3) -> float:
+	if mount_dir.length_squared() < 1e-6:
+		return 0.0
+	var b0 := Basis.from_euler(Vector3(deg_to_rad(pitch_deg), deg_to_rad(yaw_deg), 0.0), EULER_ORDER_YXZ)
+	var lm: Vector3 = b0.inverse() * mount_dir.normalized()
+	if Vector2(lm.x, lm.y).length() < 1e-3:
+		return 0.0
+	var r: float = rad_to_deg(atan2(-lm.x, lm.y))
+	for snap in [0.0, 90.0, -90.0, 180.0, -180.0]:
+		if absf(r - snap) <= 4.0:
+			r = 180.0 if absf(snap) > 179.0 else snap
+			break
+	r = roundf(r * 2.0) * 0.5
+	if r <= -180.0:
+		r += 360.0
+	elif r > 180.0:
+		r -= 360.0
+	if absf(r) < 0.01:
+		r = 0.0
+	return r
+
+
+## Detect thruster mounting bracket / plate direction perpendicular to thrust_dir:
+##   Priority 1: Own-assembly SUBROLE_BRACKET part(s) (e.g. Mitras003/krom-aparat_30_06_step003)
+##               within < 0.055 m. Also returns those names in bracket_part_names so GLB swap
+##               hides duplicate brackets WITHOUT ever hiding structural chassis plates!
+##   Priority 2: Nearby non-fastener, non-enclosed, non-thruster chassis plate/bracket
+##               (e.g. Bileşen14, X dikey motor sabitleme) within radial [0.012 m, 0.11 m].
+static func estimate_thruster_mount_dir(
+	cluster_pos: Vector3,
+	thrust_dir: Vector3,
+	asm_root: String,
+	member_set: Dictionary,
+	parts: Array[Dictionary],
+	all_thruster_part_set: Dictionary
+) -> Dictionary:
+	var axis: Vector3 = thrust_dir.normalized()
+	if axis.length_squared() < 1e-5:
+		return {"mount_dir": Vector3.ZERO, "bracket_part_names": [] as Array[String]}
+
+	var own_acc := Vector3.ZERO
+	var own_brackets: Array[String] = []
+	var plate_acc := Vector3.ZERO
+
+	for i in range(parts.size()):
+		if member_set.has(i):
+			continue
+		var p: Dictionary = parts[i]
+		var pname: String = str(p.get("name", ""))
+		var vc: int = int(p.get("vis_class", PartVisClass.KEEP_VISIBLE))
+		if vc == PartVisClass.HIDE_FASTENER:
+			continue
+		var sr: int = int(p.get("sub_role", detect_thruster_subrole(pname)))
+		if sr == ThrusterSubRole.SUBROLE_FASTENER or sr == ThrusterSubRole.SUBROLE_CORE:
+			continue
+		var ab: AABB = p.get("aabb", AABB()) as AABB
+		var cent: Vector3 = p.get("centroid", ab.get_center()) as Vector3
+		var rel: Vector3 = cent - cluster_pos
+		var dist: float = rel.length()
+		var axial_d: float = absf(rel.dot(axis))
+		var rad_v: Vector3 = rel - axis * rel.dot(axis)
+		var rad_len: float = rad_v.length()
+		var sz: Vector3 = p.get("size", ab.size) as Vector3
+		var max_d: float = maxf(sz.x, maxf(sz.y, sz.z))
+
+		# Priority 1: Own-assembly thruster bracket (e.g., krom-aparat inside Mitras003)
+		# Checked BEFORE HIDE_MOTOR_INTERNAL skip so brackets mistakenly flagged as inner core
+		# still align roll and get hidden when GLB thruster swap replaces the whole motor.
+		if not asm_root.is_empty() and sr == ThrusterSubRole.SUBROLE_BRACKET and dist < 0.055 and max_d <= 0.10:
+			var p_asm: String = _extract_thruster_asm_root(pname)
+			if p_asm == asm_root:
+				if rad_len >= 0.008:
+					own_acc += rad_v.normalized() * (1.0 / (dist + 0.01))
+					own_brackets.append(pname)
+				else:
+					var u_b: String = normalize_cad_name(_leaf_name(pname))
+					if _contains_any(u_b, PackedStringArray(["APARAT", "BRACKET", "BRAKET", "MOUNT", "TUTUCU", "SABITLEME"])):
+						own_brackets.append(pname)
+				continue
+
+		# Priority 2: Nearby structural mounting plate / bracket (never another thruster, motor core, or enclosed PCB!)
+		if vc == PartVisClass.HIDE_MOTOR_INTERNAL or all_thruster_part_set.has(i) or vc == PartVisClass.HIDE_ENCLOSED_INTERNAL:
+			continue
+		if dist <= 0.13 and axial_d <= 0.055 and rad_len >= 0.012 and rad_len <= 0.11:
+			var w: float = (1.0 / (dist + 0.015))
+			if sr == ThrusterSubRole.SUBROLE_BRACKET:
+				w *= 4.0
+			elif max_d > 0.25:
+				w *= 0.25
+			plate_acc += rad_v.normalized() * w
+
+	var mount_dir := Vector3.ZERO
+	if own_acc.length_squared() > 1e-6:
+		mount_dir = own_acc.normalized()
+	elif plate_acc.length_squared() > 1e-6:
+		mount_dir = plate_acc.normalized()
+	return {"mount_dir": mount_dir, "bracket_part_names": own_brackets}
+
+
+## Measure the flat structural top/bottom chassis deck Y from visible non-thruster CAD parts
+## so auto-balanced buoyancy foam & ballast sit strictly flush on the frame (never floating above it!).
+static func estimate_chassis_deck_bounds_y(parts: Array[Dictionary], hull_aabb: AABB) -> Vector2:
+	var fallback_top: float = hull_aabb.end.y * 0.90 if hull_aabb.size.y > 0.02 else 0.06
+	var fallback_bot: float = hull_aabb.position.y * 0.90 if hull_aabb.size.y > 0.02 else -0.06
+	var top_candidates: Array[float] = []
+	var bot_candidates: Array[float] = []
+	var span_min_x: float = maxf(0.035, hull_aabb.size.x * 0.08)
+	var span_min_z: float = maxf(0.040, hull_aabb.size.z * 0.10)
+	for p in parts:
+		if not bool(p.get("render_visible", true)):
+			continue
+		var vc: int = int(p.get("vis_class", PartVisClass.KEEP_VISIBLE))
+		if vc != PartVisClass.KEEP_VISIBLE:
+			continue
+		var sr: int = int(p.get("sub_role", ThrusterSubRole.SUBROLE_NONE))
+		if sr in [ThrusterSubRole.SUBROLE_HOUSING, ThrusterSubRole.SUBROLE_PROPELLER, ThrusterSubRole.SUBROLE_CORE, ThrusterSubRole.SUBROLE_FASTENER]:
+			continue
+		var ab: AABB = p.get("aabb", AABB()) as AABB
+		if ab.size.length() < 0.015:
+			continue
+		# Skip tall thin vertical masts/antennas so deck_top_y reflects actual frame rails/plates
+		var horiz_span: float = maxf(ab.size.x, ab.size.z)
+		if horiz_span < maxf(span_min_x, span_min_z) and ab.size.y > horiz_span * 1.4:
+			continue
+		if ab.end.y > hull_aabb.get_center().y:
+			top_candidates.append(ab.end.y)
+		if ab.position.y < hull_aabb.get_center().y:
+			bot_candidates.append(ab.position.y)
+	var deck_top: float = fallback_top
+	if not top_candidates.is_empty():
+		top_candidates.sort()
+		# Use upper-quartile structural height (avoids tiny bolt bosses / tall masts yet seats on rails/plates)
+		var qi: int = clampi(int(floor(float(top_candidates.size() - 1) * 0.78)), 0, top_candidates.size() - 1)
+		deck_top = clampf(top_candidates[qi], hull_aabb.get_center().y + 0.015, hull_aabb.end.y)
+	var deck_bot: float = fallback_bot
+	if not bot_candidates.is_empty():
+		bot_candidates.sort()
+		var bi: int = clampi(int(floor(float(bot_candidates.size() - 1) * 0.22)), 0, bot_candidates.size() - 1)
+		deck_bot = clampf(bot_candidates[bi], hull_aabb.position.y, hull_aabb.get_center().y - 0.015)
+	return Vector2(deck_bot, deck_top)
+
+
 ## ---------------------------------------------------------------------------
 ## ARDUSUB STANDARD AUTO-NUMBERING (M1..M12)
 ## ---------------------------------------------------------------------------
@@ -1001,9 +1461,397 @@ static func build_thrusters_from_clusters(clusters: Array[Dictionary]) -> Array[
 		td["motor_num"] = mnum
 		td["cad_housing_part"] = str(cl.get("housing_part", ""))
 		td["cad_propeller_part"] = str(cl.get("propeller_part", ""))
+		td["prop_part_indices"] = (cl.get("prop_part_indices", []) as Array).duplicate()
+		td["prop_part_names"] = (cl.get("prop_part_names", []) as Array).duplicate()
+		var md_raw: Variant = cl.get("mount_dir", [])
+		if md_raw is Array and (md_raw as Array).size() >= 3:
+			var md_v := Vector3(float(md_raw[0]), float(md_raw[1]), float(md_raw[2]))
+			if md_v.length_squared() > 1e-6:
+				td["cad_mount_dir"] = [md_v.x, md_v.y, md_v.z]
+		var bp_raw: Variant = cl.get("bracket_part_names", [])
+		if bp_raw is Array and not (bp_raw as Array).is_empty():
+			td["cad_bracket_parts"] = (bp_raw as Array).duplicate()
 		td["from_cad_cluster"] = true
 		out.append(td)
 	return out
+
+
+## ---------------------------------------------------------------------------
+## PRESSURE ENCLOSURE TUBE DETECTION + BLENDER GLB HARDWARE SWAP HELPERS
+## ---------------------------------------------------------------------------
+static func _extract_enclosure_asm_prefix(full_name: String) -> String:
+	var clean: String = decode_iso10303_escapes(full_name)
+	var segs: PackedStringArray = clean.split("/", false)
+	if segs.size() <= 1:
+		return ""
+	for i in range(segs.size() - 1):
+		var u: String = normalize_cad_name(segs[i])
+		if _contains_any(u, ENCLOSURE_SHELL_KEYWORDS) and not _contains_any(u, BRACKET_KEYWORDS):
+			return segs[i]
+	return ""
+
+
+static func detect_pressure_enclosures(parts: Array[Dictionary], hull_aabb: AABB) -> Array[Dictionary]:
+	## Detects cylindrical pressure enclosure tubes (acrylic or aluminum) in imported CAD assemblies
+	## so ROVAssetLoader.build_standalone_enclosure() can replace them with Blender GLB hardware
+	## while leaving the vehicle's CAD mass & buoyancy hydrostatics 100% untouched.
+	var seed_indices: Array[int] = []
+	for i in range(parts.size()):
+		var p: Dictionary = parts[i]
+		var pname: String = str(p.get("name", ""))
+		var sr: int = int(p.get("sub_role", detect_thruster_subrole(pname)))
+		if sr != ThrusterSubRole.SUBROLE_NONE:
+			continue
+		var is_h: bool = bool(p.get("is_hollow_enclosure", false))
+		var is_a: bool = bool(p.get("is_acrylic", false))
+		if not is_h and not is_a:
+			continue
+		var u_leaf: String = normalize_cad_name(_leaf_name(pname))
+		if _contains_any(u_leaf, BRACKET_KEYWORDS) or _contains_any(u_leaf, ENCLOSED_KEYWORDS):
+			continue
+		var sz: Vector3 = p.get("size", Vector3.ZERO) as Vector3
+		var max_d: float = maxf(sz.x, maxf(sz.y, sz.z))
+		if max_d < 0.08 or max_d > 0.85:
+			continue
+		seed_indices.append(i)
+
+	if seed_indices.is_empty():
+		return []
+
+	# Group nearby or same-assembly-prefix tube parts into distinct enclosures
+	var m: int = seed_indices.size()
+	var uf := PackedInt32Array()
+	uf.resize(m)
+	for k in range(m):
+		uf[k] = k
+	for a in range(m):
+		var pa: Dictionary = parts[seed_indices[a]]
+		var pref_a: String = _extract_enclosure_asm_prefix(str(pa.get("name", "")))
+		var ab_a: AABB = (pa.get("aabb", AABB()) as AABB).grow(0.04)
+		for b in range(a + 1, m):
+			var pb: Dictionary = parts[seed_indices[b]]
+			var pref_b: String = _extract_enclosure_asm_prefix(str(pb.get("name", "")))
+			var ab_b: AABB = pb.get("aabb", AABB()) as AABB
+			var same_pref: bool = (not pref_a.is_empty() and pref_a == pref_b)
+			if same_pref or ab_a.intersects(ab_b):
+				_uf_union(uf, a, b)
+
+	var groups: Dictionary = {}
+	for k in range(m):
+		var root: int = _uf_find(uf, k)
+		if not groups.has(root):
+			groups[root] = []
+		(groups[root] as Array).append(seed_indices[k])
+
+	var out: Array[Dictionary] = []
+	for grp_raw in groups.values():
+		var tube_idxs: Array[int] = []
+		var asm_prefixes: Dictionary = {}
+		var tube_aabb := AABB()
+		var has_ta: bool = false
+		var mat_type: String = "acrylic"
+		var label_str: String = "Hazne"
+
+		for x in grp_raw:
+			var pidx: int = int(x)
+			tube_idxs.append(pidx)
+			var p: Dictionary = parts[pidx]
+			var pname: String = str(p.get("name", ""))
+			var pref: String = _extract_enclosure_asm_prefix(pname)
+			if not pref.is_empty():
+				asm_prefixes[pref] = true
+				label_str = pref
+			elif label_str == "Hazne":
+				label_str = CADPBRPainterScript.get_base_leaf_name(pname)
+			var u_all: String = normalize_cad_name(pname)
+			if _contains_any(u_all, PackedStringArray(["ALUM", "ALUMINYUM", "6061", "7075", "TITAN"])) and not _contains_any(u_all, PackedStringArray(["AKRIL", "ACRYL", "PMMA"])):
+				mat_type = "aluminum"
+			var pa: AABB = p.get("aabb", AABB()) as AABB
+			tube_aabb = pa if not has_ta else tube_aabb.merge(pa)
+			has_ta = true
+
+		if not has_ta:
+			continue
+
+		# Recover exact cylinder axis via SVD on the hollow tube shell vertices
+		var axis: Vector3 = estimate_thruster_axis_svd(tube_idxs, parts, tube_aabb.get_center())
+		if axis.length_squared() < 0.1:
+			axis = _longest_aabb_axis(tube_aabb)
+		axis = axis.normalized()
+		# Prefer front dome pointing toward bow (-Z) for horizontal tubes, +Y for vertical
+		if absf(axis.y) >= 0.72:
+			if axis.y < 0.0:
+				axis = -axis
+		elif absf(axis.z) >= 0.25:
+			if axis.z > 0.0:
+				axis = -axis
+		elif axis.x < 0.0:
+			axis = -axis
+
+		# Build orthonormal radial frame (u_rad, v_rad) perpendicular to axis
+		var ref_up: Vector3 = Vector3.UP if absf(axis.y) < 0.90 else Vector3.FORWARD
+		var u_rad: Vector3 = axis.cross(ref_up).normalized()
+		var v_rad: Vector3 = axis.cross(u_rad).normalized()
+
+		# Measure tube core axial/radial extents first
+		var core_proj: Dictionary = _project_parts_on_frame(tube_idxs, parts, axis, u_rad, v_rad)
+		var core_len: float = float(core_proj["len_a"])
+		var core_du: float = float(core_proj["span_u"])
+		var core_dv: float = float(core_proj["span_v"])
+		var core_diam: float = 0.5 * (core_du + core_dv)
+		var core_center: Vector3 = core_proj["center"] as Vector3
+
+		# Absorb endcaps, flanges, domes, o-rings & liners belonging to this enclosure (NEVER brackets/clamps/chassis!)
+		var member_idxs: Array[int] = tube_idxs.duplicate()
+		var member_set: Dictionary = {}
+		for ti in tube_idxs:
+			member_set[ti] = true
+
+		var expand_aabb: AABB = tube_aabb.grow(0.055)
+		for ci in range(parts.size()):
+			if member_set.has(ci):
+				continue
+			var cp: Dictionary = parts[ci]
+			var cpname: String = str(cp.get("name", ""))
+			var csr: int = int(cp.get("sub_role", detect_thruster_subrole(cpname)))
+			if csr in [ThrusterSubRole.SUBROLE_HOUSING, ThrusterSubRole.SUBROLE_PROPELLER, ThrusterSubRole.SUBROLE_CORE]:
+				continue
+			var cu_full: String = normalize_cad_name(cpname)
+			var cu_leaf: String = normalize_cad_name(_leaf_name(cpname))
+			if _contains_any(cu_leaf, PackedStringArray(["SABITLEME", "SABITLEYICI", "BRACKET", "BRAKET", "KELEPCE", "CLAMP", "APARAT", "SASI", "FRAME", "CHASSIS", "SIGMA", "PROFIL", "KOPUK", "FOAM"])):
+				continue
+			var c_pref: String = _extract_enclosure_asm_prefix(cpname)
+			var same_asm: bool = (not c_pref.is_empty() and asm_prefixes.has(c_pref))
+			var is_cap_kw: bool = _contains_any(cu_leaf, ENCLOSURE_CAP_KEYWORDS) or _contains_any(cu_full, ENCLOSURE_CAP_KEYWORDS)
+			if not same_asm and not is_cap_kw:
+				continue
+			var caabb: AABB = cp.get("aabb", AABB()) as AABB
+			if not expand_aabb.intersects(caabb):
+				continue
+			var c_cent: Vector3 = cp.get("centroid", caabb.get_center()) as Vector3
+			var rel: Vector3 = c_cent - core_center
+			var axial_d: float = absf(rel.dot(axis))
+			var rad_d: float = Vector2(rel.dot(u_rad), rel.dot(v_rad)).length()
+			var c_max: float = maxf(caabb.size.x, maxf(caabb.size.y, caabb.size.z))
+			if axial_d <= core_len * 0.65 + 0.055 and rad_d <= core_diam * 0.65 + 0.025 and c_max <= core_diam * 1.45:
+				member_idxs.append(ci)
+				member_set[ci] = true
+
+		# Recompute full enclosure extents (tube + endcaps + dome)
+		var full_proj: Dictionary = _project_parts_on_frame(member_idxs, parts, axis, u_rad, v_rad)
+		var full_len: float = float(full_proj["len_a"])
+		var full_du: float = float(full_proj["span_u"])
+		var full_dv: float = float(full_proj["span_v"])
+		var full_diam: float = 0.5 * (core_diam + 0.5 * (full_du + full_dv))
+		var full_center: Vector3 = full_proj["center"] as Vector3
+
+		# Validate cylindrical proportions so plates/boxes are never mis-replaced
+		var cross_ratio: float = maxf(core_du, core_dv) / maxf(0.005, minf(core_du, core_dv))
+		if full_diam < 0.050 or full_diam > 0.28 or full_len < 0.10 or full_len > 0.85:
+			continue
+		if full_len / maxf(full_diam, 0.01) < 0.95 or cross_ratio > 1.48:
+			continue
+
+		var pnames: Array[String] = []
+		for mi in member_idxs:
+			pnames.append(str(parts[mi].get("name", "")))
+		# Also mark any enclosed internal parts sitting inside this tube so they don't poke out
+		for ii in range(parts.size()):
+			if member_set.has(ii):
+				continue
+			var ip: Dictionary = parts[ii]
+			if int(ip.get("role_physics", 0)) == PhysicsRole.ENCLOSED_MASS_ONLY and int(ip.get("enclosing_shell_idx", -1)) in tube_idxs:
+				pnames.append(str(ip.get("name", "")))
+
+		out.append({
+			"label": label_str,
+			"center": [full_center.x, full_center.y, full_center.z],
+			"axis": [axis.x, axis.y, axis.z],
+			"length_m": full_len,
+			"diameter_m": clampf(core_diam, 0.055, 0.24),
+			"material": mat_type,
+			"part_names": pnames,
+		})
+
+	var _unused_hb: AABB = hull_aabb
+	return out
+
+
+static func _project_parts_on_frame(part_indices: Array[int], parts: Array[Dictionary], axis: Vector3, u_rad: Vector3, v_rad: Vector3) -> Dictionary:
+	var min_a: float = 1e9; var max_a: float = -1e9
+	var min_u: float = 1e9; var max_u: float = -1e9
+	var min_v: float = 1e9; var max_v: float = -1e9
+	var any_pt: bool = false
+	for pidx in part_indices:
+		if pidx < 0 or pidx >= parts.size():
+			continue
+		var p: Dictionary = parts[pidx]
+		var verts: PackedVector3Array = p.get("vertices", PackedVector3Array())
+		if verts.size() >= 3:
+			var step: int = maxi(1, verts.size() / 240)
+			for k in range(0, verts.size(), step):
+				var pt: Vector3 = verts[k]
+				var pa: float = pt.dot(axis)
+				var pu: float = pt.dot(u_rad)
+				var pv: float = pt.dot(v_rad)
+				if not any_pt:
+					min_a = pa; max_a = pa; min_u = pu; max_u = pu; min_v = pv; max_v = pv
+					any_pt = true
+				else:
+					if pa < min_a: min_a = pa
+					if pa > max_a: max_a = pa
+					if pu < min_u: min_u = pu
+					if pu > max_u: max_u = pu
+					if pv < min_v: min_v = pv
+					if pv > max_v: max_v = pv
+		else:
+			var ab: AABB = p.get("aabb", AABB()) as AABB
+			for cx in [ab.position.x, ab.end.x]:
+				for cy in [ab.position.y, ab.end.y]:
+					for cz in [ab.position.z, ab.end.z]:
+						var pt2 := Vector3(cx, cy, cz)
+						var pa2: float = pt2.dot(axis)
+						var pu2: float = pt2.dot(u_rad)
+						var pv2: float = pt2.dot(v_rad)
+						if not any_pt:
+							min_a = pa2; max_a = pa2; min_u = pu2; max_u = pu2; min_v = pv2; max_v = pv2
+							any_pt = true
+						else:
+							if pa2 < min_a: min_a = pa2
+							if pa2 > max_a: max_a = pa2
+							if pu2 < min_u: min_u = pu2
+							if pu2 > max_u: max_u = pu2
+							if pv2 < min_v: min_v = pv2
+							if pv2 > max_v: max_v = pv2
+	if not any_pt:
+		return {"len_a": 0.0, "span_u": 0.0, "span_v": 0.0, "center": Vector3.ZERO}
+	var ca: float = 0.5 * (min_a + max_a)
+	var cu: float = 0.5 * (min_u + max_u)
+	var cv: float = 0.5 * (min_v + max_v)
+	return {
+		"len_a": maxf(0.0, max_a - min_a),
+		"span_u": maxf(0.0, max_u - min_u),
+		"span_v": maxf(0.0, max_v - min_v),
+		"center": axis * ca + u_rad * cu + v_rad * cv,
+	}
+
+
+static func build_pbr_options(cfg: ROVConfig, parts_count: int, clusters: Array = [], enclosures: Array = []) -> Dictionary:
+	var opt: Dictionary = cfg.cad_optimization if cfg != null else {}
+	var rep_encl: bool = bool(opt.get("replace_enclosure_with_glb", false))
+	var rep_thr: bool = bool(opt.get("replace_thrusters_with_glb", false))
+	var encl_parts: Dictionary = {}
+	if rep_encl:
+		for enc in enclosures:
+			if enc is Dictionary:
+				for pn in (enc as Dictionary).get("part_names", []):
+					var s: String = str(pn)
+					if not s.is_empty():
+						encl_parts[s] = true
+	var extra_thr_parts: Dictionary = {}
+	if rep_thr and cfg != null:
+		for td in cfg.thrusters:
+			var hp: String = str(td.get("cad_housing_part", ""))
+			if not hp.is_empty():
+				extra_thr_parts[hp] = true
+			var pp: String = str(td.get("cad_propeller_part", ""))
+			if not pp.is_empty():
+				extra_thr_parts[pp] = true
+			for ppn in (td.get("prop_part_names", []) as Array):
+				var pps: String = str(ppn)
+				if not pps.is_empty():
+					extra_thr_parts[pps] = true
+			for bpn in (td.get("cad_bracket_parts", []) as Array):
+				var bps: String = str(bpn)
+				if not bps.is_empty():
+					extra_thr_parts[bps] = true
+	for cl in clusters:
+		if rep_thr and cl is Dictionary:
+			for mn in (cl as Dictionary).get("member_names", []):
+				var mns: String = str(mn)
+				if not mns.is_empty():
+					extra_thr_parts[mns] = true
+			for bn in (cl as Dictionary).get("bracket_part_names", []):
+				var bns: String = str(bn)
+				if not bns.is_empty():
+					extra_thr_parts[bns] = true
+	return {
+		"enable_pbr_materials": bool(opt.get("enable_pbr_materials", true)),
+		"paint_hull_override": bool(opt.get("paint_hull_override", false)),
+		"hull_pbr_finish": str(opt.get("hull_pbr_finish", "auto")),
+		"hull_color": cfg.hull_color if cfg != null else Color(0.76, 0.11, 0.14, 1.0),
+		"part_pbr_overrides": opt.get("part_pbr_overrides", {}) as Dictionary,
+		"transparent_acrylic": bool(opt.get("transparent_acrylic_tube", false)),
+		"parts_count": parts_count,
+		"replace_thrusters_with_glb": rep_thr,
+		"replace_enclosure_with_glb": rep_encl,
+		"replaced_enclosure_parts": encl_parts,
+		"extra_replaced_thruster_parts": extra_thr_parts,
+	}
+
+
+static func estimate_thruster_target_diameter(t: Dictionary, clusters: Array) -> float:
+	var hp: String = str(t.get("cad_housing_part", ""))
+	var tpos: Vector3 = ROVConfig.get_thruster_pos_local(t)
+	var tdir: Vector3 = ROVConfig.get_thruster_force_dir_local(t).normalized()
+	var matched_cl: Dictionary = {}
+	var best_d: float = 0.08
+	for cl_raw in clusters:
+		if not (cl_raw is Dictionary):
+			continue
+		var cl: Dictionary = cl_raw as Dictionary
+		if not hp.is_empty() and str(cl.get("housing_part", "")) == hp:
+			matched_cl = cl
+			break
+		var pa: Array = cl.get("position", [0.0, 0.0, 0.0])
+		if pa.size() >= 3:
+			var d: float = tpos.distance_to(Vector3(float(pa[0]), float(pa[1]), float(pa[2])))
+			if d < best_d:
+				best_d = d
+				matched_cl = cl
+	if matched_cl.is_empty():
+		return -1.0
+	var ab_v: Variant = matched_cl.get("aabb", null)
+	if not (ab_v is AABB):
+		return -1.0
+	var ab := ab_v as AABB
+	if ab.size.length() < 0.02:
+		return -1.0
+	# Pick the two smallest dimensions (radial shroud OD) if axis-aligned, else radial projection
+	var dims: Array[float] = [ab.size.x, ab.size.y, ab.size.z]
+	dims.sort()
+	var est_od: float = 0.5 * (dims[0] + dims[1])
+	var _unused_dir: Vector3 = tdir
+	return clampf(est_od, 0.048, 0.185)
+
+
+static func spawn_glb_enclosures(parent: Node3D, enclosures: Array, include_electronics: bool = true) -> Array[Node3D]:
+	var spawned: Array[Node3D] = []
+	if parent == null:
+		return spawned
+	for idx in range(enclosures.size()):
+		var enc_raw: Variant = enclosures[idx]
+		if not (enc_raw is Dictionary):
+			continue
+		var enc: Dictionary = enc_raw as Dictionary
+		var c_arr: Array = enc.get("center", [0.0, 0.0, 0.0])
+		var a_arr: Array = enc.get("axis", [0.0, 0.0, -1.0])
+		if c_arr.size() < 3 or a_arr.size() < 3:
+			continue
+		var len_m: float = float(enc.get("length_m", 0.30))
+		var diam_m: float = float(enc.get("diameter_m", 0.11))
+		var mat_s: String = str(enc.get("material", "acrylic"))
+		var res: Dictionary = ROVAssetLoader.build_standalone_enclosure(len_m, diam_m, mat_s, include_electronics)
+		if not bool(res.get("ok", false)) or not (res.get("node") is Node3D):
+			continue
+		var enode: Node3D = res["node"] as Node3D
+		enode.name = "SwappedGLBEnclosure_%d" % idx
+		enode.position = Vector3(float(c_arr[0]), float(c_arr[1]), float(c_arr[2]))
+		var ax_v := Vector3(float(a_arr[0]), float(a_arr[1]), float(a_arr[2])).normalized()
+		enode.rotation_degrees = thrust_dir_to_euler_deg(ax_v)
+		parent.add_child(enode)
+		spawned.append(enode)
+	return spawned
 
 
 ## ---------------------------------------------------------------------------
@@ -1013,24 +1861,90 @@ static func build_batched_hull_and_propellers(
 	parts: Array[Dictionary],
 	clusters: Array[Dictionary],
 	transparent_acrylic: bool = false,
-	fallback_tint: Color = Color(0.76, 0.11, 0.14, 1.0)
+	fallback_tint: Color = Color(0.76, 0.11, 0.14, 1.0),
+	pbr_opts: Dictionary = {}
 ) -> Dictionary:
-	# Map propeller part names -> cluster info so propellers are NOT baked into the static hull!
-	var prop_part_to_cluster: Dictionary = {}
-	for cl in clusters:
-		var pname: String = str(cl.get("propeller_part", ""))
-		if not pname.is_empty():
-			prop_part_to_cluster[pname] = cl
+	var replace_thrusters: bool = bool(pbr_opts.get("replace_thrusters_with_glb", false))
+	var replace_enclosure: bool = bool(pbr_opts.get("replace_enclosure_with_glb", false))
 
-	# Quantize static hull buckets by (color_key, is_translucent) -> merge into <= 6 draw calls!
+	var replaced_thruster_parts: Dictionary = {}
+	if replace_thrusters:
+		for cl in clusters:
+			for mn in cl.get("member_names", []):
+				var mns: String = str(mn)
+				if not mns.is_empty():
+					replaced_thruster_parts[mns] = true
+			for pn_r in cl.get("prop_part_names", []):
+				var pns: String = str(pn_r)
+				if not pns.is_empty():
+					replaced_thruster_parts[pns] = true
+			for bn_r in cl.get("bracket_part_names", []):
+				var bns: String = str(bn_r)
+				if not bns.is_empty():
+					replaced_thruster_parts[bns] = true
+			var hp_s: String = str(cl.get("housing_part", ""))
+			if not hp_s.is_empty():
+				replaced_thruster_parts[hp_s] = true
+			var pp_s: String = str(cl.get("propeller_part", ""))
+			if not pp_s.is_empty():
+				replaced_thruster_parts[pp_s] = true
+		var extra_tp: Variant = pbr_opts.get("extra_replaced_thruster_parts", {})
+		if extra_tp is Dictionary:
+			replaced_thruster_parts.merge(extra_tp as Dictionary, true)
+
+	var replaced_enclosure_parts: Dictionary = {}
+	if replace_enclosure:
+		var rep_ep: Variant = pbr_opts.get("replaced_enclosure_parts", {})
+		if rep_ep is Dictionary:
+			replaced_enclosure_parts = rep_ep as Dictionary
+		elif rep_ep is Array:
+			for ep_n in (rep_ep as Array):
+				replaced_enclosure_parts[str(ep_n)] = true
+
+	# Map ALL propeller part names (including multi-part propellers!) -> cluster info
+	# so none are baked into the static hull and sibling prop parts spin together around one pivot!
+	var prop_part_to_cluster: Dictionary = {}
+	if not replace_thrusters:
+		for cl in clusters:
+			var pnames_raw: Array = cl.get("prop_part_names", []) as Array
+			if not pnames_raw.is_empty():
+				for pn_raw in pnames_raw:
+					var pn_s: String = str(pn_raw)
+					if not pn_s.is_empty():
+						prop_part_to_cluster[pn_s] = cl
+			else:
+				var pname: String = str(cl.get("propeller_part", ""))
+				if not pname.is_empty():
+					prop_part_to_cluster[pname] = cl
+
+	var eff_pbr_opts: Dictionary = pbr_opts.duplicate(false)
+	if not eff_pbr_opts.has("transparent_acrylic"):
+		eff_pbr_opts["transparent_acrylic"] = transparent_acrylic
+	if not eff_pbr_opts.has("hull_color"):
+		eff_pbr_opts["hull_color"] = fallback_tint
+	if not eff_pbr_opts.has("parts_count"):
+		eff_pbr_opts["parts_count"] = parts.size()
+	var use_pbr: bool = bool(eff_pbr_opts.get("enable_pbr_materials", eff_pbr_opts.get("enable_pbr", true)))
+	eff_pbr_opts["enable_pbr_materials"] = use_pbr
+
+	# Bucket static hull geometry by calibrated PBR finish (or quantized legacy color)
 	var buckets: Dictionary = {}
-	var propeller_meshes: Dictionary = {} # part_name -> {mesh: ArrayMesh, pivot: Vector3, motor_num: int}
+	var prop_accum: Dictionary = {} # primary_prop_name -> {verts, norms, color, pivot, motor_num, part_names}
+	var propeller_meshes: Dictionary = {} # part_name -> {mesh: ArrayMesh, pivot: Vector3, motor_num: int, part_names: Array}
 	var batched_tris: int = 0
+	var skipped_thruster_count: int = 0
+	var skipped_enclosure_count: int = 0
 
 	for p in parts:
 		if not bool(p.get("render_visible", true)):
 			continue
 		var pname: String = str(p.get("name", ""))
+		if replace_thrusters and replaced_thruster_parts.has(pname):
+			skipped_thruster_count += 1
+			continue
+		if replace_enclosure and replaced_enclosure_parts.has(pname):
+			skipped_enclosure_count += 1
+			continue
 		var verts: PackedVector3Array = p.get("vertices", PackedVector3Array())
 		var norms: PackedVector3Array = p.get("normals", PackedVector3Array())
 		if verts.size() < 3:
@@ -1040,46 +1954,46 @@ static func build_batched_hull_and_propellers(
 		if col.r < 0.0:
 			col = fallback_tint
 
-		# Separated spin-ready CAD propeller sub-mesh!
+		# Separated spin-ready CAD propeller sub-mesh (merges multi-part propellers around shared pivot!)
 		if prop_part_to_cluster.has(pname):
 			var cl: Dictionary = prop_part_to_cluster[pname]
+			var primary_key: String = str(cl.get("propeller_part", pname))
+			if primary_key.is_empty():
+				primary_key = pname
 			var pa: Array = cl.get("position", [0.0, 0.0, 0.0])
 			var pivot := Vector3(float(pa[0]), float(pa[1]), float(pa[2]))
 			var local_v := PackedVector3Array()
 			local_v.resize(verts.size())
 			for k in range(verts.size()):
 				local_v[k] = verts[k] - pivot
-			var pmesh := ArrayMesh.new()
-			var parr: Array = []
-			parr.resize(Mesh.ARRAY_MAX)
-			parr[Mesh.ARRAY_VERTEX] = local_v
-			parr[Mesh.ARRAY_NORMAL] = norms
-			pmesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, parr)
-			var pmat := StandardMaterial3D.new()
-			pmat.albedo_color = col
-			pmat.roughness = 0.34
-			pmat.metallic = 0.25
-			pmat.cull_mode = BaseMaterial3D.CULL_DISABLED
-			pmesh.surface_set_material(0, pmat)
-			propeller_meshes[pname] = {
-				"mesh": pmesh,
-				"pivot": pivot,
-				"motor_num": int(cl.get("motor_num", 1)),
-			}
+			if not prop_accum.has(primary_key):
+				prop_accum[primary_key] = {
+					"verts": PackedVector3Array(),
+					"norms": PackedVector3Array(),
+					"color": col,
+					"pivot": pivot,
+					"motor_num": int(cl.get("motor_num", 1)),
+					"part_names": [],
+				}
+			var acc: Dictionary = prop_accum[primary_key]
+			var pv: PackedVector3Array = acc["verts"]
+			pv.append_array(local_v)
+			acc["verts"] = pv
+			var pn_arr: PackedVector3Array = acc["norms"]
+			pn_arr.append_array(norms)
+			acc["norms"] = pn_arr
+			(acc["part_names"] as Array).append(pname)
 			continue
 
-		var is_trans: bool = transparent_acrylic and bool(p.get("is_acrylic", false))
-		# Quantize color into coarse 6-level buckets to keep draw calls tiny (typically 2-5 surfaces!)
-		var qr: int = int(round(col.r * 5.0))
-		var qg: int = int(round(col.g * 5.0))
-		var qb: int = int(round(col.b * 5.0))
-		var bkey: String = "%d_%d_%d_%d" % [qr, qg, qb, 1 if is_trans else 0]
+		var mk: Dictionary = CADPBRPainterScript.resolve_part_material_key(p, eff_pbr_opts)
+		var bkey: String = str(mk["bucket_key"])
 		if not buckets.has(bkey):
 			buckets[bkey] = {
 				"verts": PackedVector3Array(),
 				"norms": PackedVector3Array(),
-				"color": col,
-				"transparent": is_trans,
+				"color": mk["color"] as Color,
+				"finish_id": str(mk["finish_id"]),
+				"transparent": bool(mk["transparent"]),
 			}
 		var b: Dictionary = buckets[bkey]
 		var bv_acc: PackedVector3Array = b["verts"]
@@ -1089,6 +2003,31 @@ static func build_batched_hull_and_propellers(
 		bn_acc.append_array(norms)
 		b["norms"] = bn_acc
 		batched_tris += verts.size() / 3
+
+	# Finalize merged multi-part propeller meshes
+	for pk in prop_accum.keys():
+		var acc_f: Dictionary = prop_accum[pk]
+		var pv_f: PackedVector3Array = acc_f["verts"]
+		if pv_f.size() < 3:
+			continue
+		var pmesh := ArrayMesh.new()
+		var parr: Array = []
+		parr.resize(Mesh.ARRAY_MAX)
+		parr[Mesh.ARRAY_VERTEX] = pv_f
+		parr[Mesh.ARRAY_NORMAL] = acc_f["norms"]
+		pmesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, parr)
+		var pmat := StandardMaterial3D.new()
+		pmat.albedo_color = acc_f["color"] as Color
+		pmat.roughness = 0.28
+		pmat.metallic = 0.45
+		pmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		pmesh.surface_set_material(0, pmat)
+		propeller_meshes[str(pk)] = {
+			"mesh": pmesh,
+			"pivot": acc_f["pivot"] as Vector3,
+			"motor_num": int(acc_f["motor_num"]),
+			"part_names": acc_f["part_names"],
+		}
 
 	var batched_mesh := ArrayMesh.new()
 	var surface_count: int = 0
@@ -1104,17 +2043,9 @@ static func build_batched_hull_and_propellers(
 		var sidx: int = batched_mesh.get_surface_count()
 		batched_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 		var bcol: Color = b["color"] as Color
-		var mat: StandardMaterial3D
-		if bool(b["transparent"]):
-			mat = StandardMaterial3D.new()
-			mat.albedo_color = Color(bcol.r, bcol.g, bcol.b, 0.28)
-			mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-			mat.roughness = 0.08
-			mat.metallic = 0.05
-			mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-		else:
-			mat = PBRMaterials.get_syntactic_foam(bcol, 3.0).duplicate() as StandardMaterial3D
-			mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		var bfin: String = str(b.get("finish_id", "legacy"))
+		var btrans: bool = bool(b["transparent"])
+		var mat: StandardMaterial3D = CADPBRPainterScript.build_material(bfin, bcol, btrans)
 		batched_mesh.surface_set_material(sidx, mat)
 		surface_count += 1
 
@@ -1123,6 +2054,8 @@ static func build_batched_hull_and_propellers(
 		"draw_call_count": surface_count,
 		"batched_triangles": batched_tris,
 		"propeller_meshes": propeller_meshes,
+		"skipped_thruster_parts": skipped_thruster_count,
+		"skipped_enclosure_parts": skipped_enclosure_count,
 	}
 
 

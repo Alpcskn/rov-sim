@@ -50,8 +50,8 @@ const STANDARD_MATRICES: Dictionary = {
 	5: [
 		[0.0, 0.0, -1.0, 0.0, 1.0, 0.0],
 		[0.0, 0.0, 1.0, 0.0, 1.0, 0.0],
-		[1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
 		[-1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+		[1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
 	],
 }
 
@@ -67,11 +67,17 @@ static func run_python_analyzer(input_path: String, extra_param_path: String = "
 	if not FileAccess.file_exists(script_abs):
 		return {"ok": false, "error": "ArduSub analiz betiği bulunamadı: scripts/tools/ardusub_firmware_analyzer.py"}
 
-	var out_json_abs: String = ProjectSettings.globalize_path("user://cad_cache/ardusub_analyze_last.json")
-	DirAccess.make_dir_recursive_absolute(out_json_abs.get_base_dir())
+	var cache_dir_abs: String = ProjectSettings.globalize_path("user://cad_cache")
+	DirAccess.make_dir_recursive_absolute(cache_dir_abs)
+	var unique_tag: String = "%d_%d" % [Time.get_ticks_usec(), randi() & 0xFFFF]
+	var out_json_abs: String = cache_dir_abs.path_join("ardusub_analyze_%s.json" % unique_tag)
+	if FileAccess.file_exists(out_json_abs):
+		DirAccess.remove_absolute(out_json_abs)
 
 	var last_err: String = ""
 	for py_cmd in ["python", "python3", "py"]:
+		if FileAccess.file_exists(out_json_abs):
+			DirAccess.remove_absolute(out_json_abs)
 		var args := PackedStringArray()
 		if py_cmd == "py":
 			args.append("-3")
@@ -85,13 +91,16 @@ static func run_python_analyzer(input_path: String, extra_param_path: String = "
 
 		var out_lines: Array = []
 		var exit_code: int = OS.execute(py_cmd, args, out_lines, true)
-		if FileAccess.file_exists(out_json_abs):
+		if exit_code == 0 and FileAccess.file_exists(out_json_abs):
 			var f := FileAccess.open(out_json_abs, FileAccess.READ)
 			if f != null:
 				var parsed: Variant = JSON.parse_string(f.get_as_text())
 				f.close()
+				DirAccess.remove_absolute(out_json_abs)
 				if parsed is Dictionary:
 					return parsed as Dictionary
+		if FileAccess.file_exists(out_json_abs):
+			DirAccess.remove_absolute(out_json_abs)
 		last_err = "\n".join(PackedStringArray(out_lines)).strip_edges()
 		if last_err.is_empty():
 			last_err = "exit=%d (%s)" % [exit_code, py_cmd]
@@ -192,16 +201,21 @@ static func build_pin_and_dir_mapping(config: ROVConfig, sw: Dictionary) -> Dict
 				else:
 					seen_motor_funcs[mapped] = j + 1
 			elif fid == 0:
-				missing_pins.append("SERVO%d_FUNCTION=0 (atanmamış)" % (j + 1))
+				mat_row = -1
+				missing_pins.append("SERVO%d_FUNCTION=0 (kapalı/atanmamış)" % (j + 1))
+			else:
+				mat_row = -1
+				missing_pins.append("SERVO%d_FUNCTION=%d (motor dışı)" % [j + 1, fid])
 
 		var d_sign: float = 1.0
-		var mot_key: String = str(mat_row + 1)
-		if mot_dirs.has(mot_key) and float(mot_dirs[mot_key]) < 0.0:
-			d_sign *= -1.0
+		if mat_row >= 0:
+			var mot_key: String = str(mat_row + 1)
+			if mot_dirs.has(mot_key) and float(mot_dirs[mot_key]) < 0.0:
+				d_sign *= -1.0
 		if servo_rev.has(ch_key) and int(servo_rev[ch_key]) != 0:
 			d_sign *= -1.0
 
-		pin_to_mat_row[j] = mat_row if mat_row < n_sw else -1
+		pin_to_mat_row[j] = mat_row if (mat_row >= 0 and mat_row < n_sw) else -1
 		eff_sign[j] = d_sign
 
 	return {
@@ -291,7 +305,9 @@ static func validate(config: ROVConfig, sw: Dictionary) -> Dictionary:
 			for j in range(n_cad):
 				var mri: int = pin_to_row[j]
 				if mri >= 0 and mri < n_sw:
-					cmd_norm += absf(float((mat_raw[mri] as Array)[k]))
+					var r_cmd: Array = mat_raw[mri] as Array
+					if k < r_cmd.size():
+						cmd_norm += absf(float(r_cmd[k]))
 			if cmd_norm < 0.05:
 				continue
 			var g_kk: float = float(g_mat[k][k])
@@ -301,21 +317,29 @@ static func validate(config: ROVConfig, sw: Dictionary) -> Dictionary:
 				for j in range(n_cad):
 					var mri: int = pin_to_row[j]
 					if mri >= 0 and mri < n_sw:
-						var contrib: float = w_cad[k][j] * eff_sign[j] * float((mat_raw[mri] as Array)[k])
+						var r_chk: Array = mat_raw[mri] as Array
+						if k >= r_chk.size():
+							continue
+						var contrib: float = w_cad[k][j] * eff_sign[j] * float(r_chk[k])
 						if contrib < -0.04:
-							bad_m.append("M%d" % (j + 1))
-							reversed_motors[j + 1] = AXIS_NAMES[k]
+							var param_m: int = mri + 1
+							bad_m.append("M%d" % param_m)
+							reversed_motors[param_m] = AXIS_NAMES[k]
 				c2_issues.append("%s ekseni TERS! (G=%.2f) — %s ters itiyor." % [AXIS_NAMES_TR[k], g_kk, ", ".join(bad_m)])
 			else:
 				# Even if net axis G_kk >= 0, catch individual opposing ("fighting") motors!
 				for j in range(n_cad):
 					var mri: int = pin_to_row[j]
 					if mri >= 0 and mri < n_sw:
-						var contrib: float = w_cad[k][j] * eff_sign[j] * float((mat_raw[mri] as Array)[k])
+						var r_opp: Array = mat_raw[mri] as Array
+						if k >= r_opp.size():
+							continue
+						var contrib: float = w_cad[k][j] * eff_sign[j] * float(r_opp[k])
 						if contrib < -0.10:
+							var param_m2: int = mri + 1
 							c2_status = "FAIL"
-							reversed_motors[j + 1] = AXIS_NAMES[k]
-							c2_issues.append("M%d motoru %s ekseninde DİĞERLERİNE TERS çalışıyor (katkı=%.2f)!" % [j + 1, AXIS_NAMES[k], contrib])
+							reversed_motors[param_m2] = AXIS_NAMES[k]
+							c2_issues.append("M%d (SERVO%d) motoru %s ekseninde DİĞERLERİNE TERS çalışıyor (katkı=%.2f)!" % [param_m2, j + 1, AXIS_NAMES[k], contrib])
 	else:
 		c2_status = "WARN"
 		c2_issues.append("Matris yüklenmediği için işaret kontrolü yapılamadı.")
@@ -494,18 +518,19 @@ static func optimize_matrix_from_cad(config: ROVConfig) -> Array:
 	if n == 0:
 		return []
 	var w_cad: Array[PackedFloat64Array] = build_w_cad_ardusub(config, true)
-	# Damped Right Pseudoinverse: M_raw = W^T * (W * W^T + lambda^2 * I)^-1 (N x 6)
-	var lam2: float = 0.03 * 0.03
+	# Damped Right Pseudoinverse with L2 regularization (extra damping on pitch/roll to suppress leakage):
+	# M_raw = W^T * (W * W^T + diag(lambda_i^2))^-1 (N x 6)
 	var a_mat: Array[PackedFloat64Array] = []
 	for i in range(6):
 		var r := PackedFloat64Array()
 		r.resize(6)
+		var lam2_i: float = (0.08 * 0.08) if i == 1 else (0.045 * 0.045)
 		for k in range(6):
 			var s: float = 0.0
 			for j in range(n):
 				s += w_cad[i][j] * w_cad[k][j]
 			if i == k:
-				s += lam2
+				s += lam2_i
 			r[k] = s
 		a_mat.append(r)
 
@@ -529,15 +554,16 @@ static func optimize_matrix_from_cad(config: ROVConfig) -> Array:
 		var max_c: float = 0.0
 		for j in range(n):
 			max_c = maxf(max_c, absf(float((m_raw[j] as Array)[k])))
-		if self_g < 0.08 or max_c < 1e-4:
+		var min_auth: float = 0.14 if k == 1 else 0.08
+		if self_g < min_auth or max_c < 1e-4:
 			for j in range(n):
 				(m_raw[j] as Array)[k] = 0.0
 		else:
 			for j in range(n):
-				var v: float = float((m_raw[j] as Array)[k]) / max_c
+				var v: float = clampf(float((m_raw[j] as Array)[k]) / max_c, -1.0, 1.0)
 				if absf(v) < 0.025:
 					v = 0.0
-				(m_raw[j] as Array)[k] = snappedf(v, 0.001)
+				(m_raw[j] as Array)[k] = snappedf(clampf(v, -1.0, 1.0), 0.001)
 	return m_raw
 
 
@@ -605,14 +631,21 @@ static func export_verified_param(config: ROVConfig, sw: Dictionary) -> String:
 	if fc < 0: fc = 7
 	lines.append("1\t1\tFRAME_CONFIG\t%d\t6" % fc)
 	var mot_dirs: Dictionary = sw.get("mot_directions", {}) as Dictionary
+	var servo_funcs: Dictionary = sw.get("servo_functions", {}) as Dictionary
 	var servo_rev: Dictionary = sw.get("servo_reversed", {}) as Dictionary
+	var emitted_mot_dirs: Dictionary = {}
 	for i in range(config.thrusters.size()):
 		var ch: int = i + 1
-		var func_id: int = (32 + ch) if ch <= 8 else (73 + ch)
+		var ch_key: String = str(ch)
+		var func_id: int = int(servo_funcs[ch_key]) if servo_funcs.has(ch_key) else ((32 + ch) if ch <= 8 else (73 + ch))
 		lines.append("1\t1\tSERVO%d_FUNCTION\t%d\t2" % [ch, func_id])
-		var d_val: int = int(mot_dirs.get(str(ch), 1))
-		lines.append("1\t1\tMOT_%d_DIRECTION\t%d\t2" % [ch, d_val])
-		if int(servo_rev.get(str(ch), 0)) != 0:
+		var mapped_m: int = _servo_func_to_motor_idx(func_id)
+		var mot_num: int = (mapped_m + 1) if mapped_m >= 0 else ch
+		if mapped_m >= 0 and not emitted_mot_dirs.has(mot_num):
+			var d_val: int = int(mot_dirs.get(str(mot_num), 1))
+			lines.append("1\t1\tMOT_%d_DIRECTION\t%d\t2" % [mot_num, d_val])
+			emitted_mot_dirs[mot_num] = true
+		if int(servo_rev.get(ch_key, 0)) != 0:
 			lines.append("1\t1\tSERVO%d_REVERSED\t1\t2" % ch)
 	lines.append("1\t1\tBATT_CAPACITY\t%d\t6" % int(round(config.battery_capacity_ah * 1000.0)))
 	lines.append("1\t1\tFS_LEAK_ENABLE\t1\t2")
@@ -630,6 +663,8 @@ static func export_ardusub_cpp(config: ROVConfig, sw: Dictionary) -> String:
 	]
 	for i in range(mat.size()):
 		var r: Array = mat[i]
+		if r.size() < 6:
+			continue
 		lines.append(
 			"    add_motor_raw_6dof(AP_MOTORS_MOT_%d, %6.3ff, %6.3ff, %6.3ff, %6.3ff, %6.3ff, %6.3ff, %d);"
 			% [i + 1, float(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5]), i + 1]
@@ -648,6 +683,8 @@ static func export_ardusub_lua(config: ROVConfig, sw: Dictionary) -> String:
 	]
 	for i in range(mat.size()):
 		var r: Array = mat[i]
+		if r.size() < 6:
+			continue
 		lines.append(
 			"    Motors_6DoF:add_motor(%d, %.3f, %.3f, %.3f, %.3f, %.3f, %.3f, %d)"
 			% [i, float(r[0]), float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5]), i + 1]

@@ -20,8 +20,9 @@ void vertex() {
 	vec3 wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	float phase = TIME * 1.75 + wpos.x * 0.65 + wpos.z * 0.55 + VERTEX.y * 1.3;
 	float bend = v_height * v_height;
-	VERTEX.x += (sin(phase) * sway_strength + current_vec.x * 0.52) * bend;
-	VERTEX.z += (cos(phase * 0.82) * sway_strength * 0.72 + current_vec.z * 0.52) * bend;
+	vec3 local_cur = (inverse(MODEL_MATRIX) * vec4(current_vec, 0.0)).xyz;
+	VERTEX.x += (sin(phase) * sway_strength + local_cur.x * 0.52) * bend;
+	VERTEX.z += (cos(phase * 0.82) * sway_strength * 0.72 + local_cur.z * 0.52) * bend;
 }
 
 void fragment() {

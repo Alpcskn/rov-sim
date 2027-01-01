@@ -13,6 +13,11 @@ extends RefCounted
 ##   - Least-squares static Pitch/Roll & net-buoyancy physical ballast recommendation assistant
 
 const FOAM_GRADES: Dictionary = {
+	"syntactic_400m": {
+		"id": "syntactic_400m", "label": "ATLAS Sentetik Köpük (400 m)",
+		"density_kg_m3": 480.0, "compressibility_per_m": 0.00014,
+		"max_depth_m": 400.0, "tint": Color("119d9b"),
+	},
 	"eps_30m": {
 		"id": "eps_30m",
 		"label": "Ekonomik PU / EPS Köpük (30 m)",
@@ -55,6 +60,13 @@ const BALLAST_MATERIALS: Dictionary = {
 }
 
 const ENCLOSURE_PRESETS: Dictionary = {
+	# Fictional deep-water package. Same external envelope as the shared platform.
+	"atlas_400": {
+		"id": "atlas_400", "label": "ATLAS Derin Su (400 m)", "material": "aluminum",
+		"outer_volume_l": 3.06, "inner_air_volume_l": 2.31, "dry_mass_kg": 1.95,
+		"crush_depth_m": 400.0, "thermal_k": 167.0, "length_m": 0.30,
+		"inner_radius_m": 0.051, "position": [0.0, 0.012, 0.015],
+	},
 	"acrylic_3in": {
 		"id": "acrylic_3in",
 		"label": "3\" Akrilik Tüp (100 m | Alçak Isı İletimi)",
@@ -96,6 +108,7 @@ const ENCLOSURE_PRESETS: Dictionary = {
 	},
 }
 
+const Bracket := preload("res://scripts/models/equipment_bracket.gd")
 const ACCESSORY_SPECS: Dictionary = {
 	"lumen_led": {
 		"label": "Lumen LED Fener",
@@ -242,12 +255,19 @@ static func _box_local_inertia(mass_kg: float, size_m: Vector3) -> Vector3:
 	)
 
 
-static func build_default_enclosure(variant_id: String) -> Dictionary:
-	var key: String = "acrylic_4in"
+static func _default_enclosure_id_for_variant(variant_id: String) -> String:
+	variant_id = ROVConfig.platform_for(variant_id)
 	if variant_id == "micro_observer":
-		key = "acrylic_3in"
+		return "acrylic_3in"
 	elif variant_id == "goliath_catamaran" or variant_id == "torpedo_hybrid":
-		key = "aluminum_4in"
+		return "aluminum_4in"
+	return "acrylic_4in"
+
+
+static func build_default_enclosure(variant_id: String) -> Dictionary:
+	if variant_id == "atlas8":
+		return ENCLOSURE_PRESETS["atlas_400"].duplicate(true)
+	var key: String = _default_enclosure_id_for_variant(variant_id)
 	return (ENCLOSURE_PRESETS[key] as Dictionary).duplicate(true)
 
 
@@ -270,8 +290,9 @@ static func build_default_accessories(bare: bool = true) -> Dictionary:
 
 
 static func build_default_battery(variant_id: String) -> Dictionary:
+	variant_id = ROVConfig.platform_for(variant_id)
 	if variant_id == "goliath_catamaran":
-		return {"cells": 6, "capacity_ah": 40.0, "nominal_v": 22.2, "internal_resistance_ohm": 0.015}
+		return {"cells": 6, "capacity_ah": 40.0, "nominal_v": 22.2, "internal_resistance_ohm": 0.015, "current_limit_a": 200.0}
 	elif variant_id == "micro_observer":
 		return {"cells": 4, "capacity_ah": 10.0, "nominal_v": 14.8, "internal_resistance_ohm": 0.028}
 	elif variant_id == "bluerov2_heavy":
@@ -321,6 +342,8 @@ static func make_ballast_weight(
 
 
 static func build_default_foam_blocks(variant_id: String, hull_size: Vector3) -> Array[Dictionary]:
+	var is_atlas := variant_id == "atlas8"
+	variant_id = ROVConfig.platform_for(variant_id)
 	var blocks: Array[Dictionary] = []
 	var sx: float = clampf(hull_size.x, 0.22, 0.90)
 	var sy: float = clampf(hull_size.y, 0.16, 0.50)
@@ -374,17 +397,22 @@ static func build_default_foam_blocks(variant_id: String, hull_size: Vector3) ->
 		for r in rows:
 			blocks.append(make_foam_block("foam_%sl" % r[2], "%s-Sol Sentetik" % r[0], Vector3(-0.094 * kx, y_f, float(r[1])), s_sz))
 			blocks.append(make_foam_block("foam_%sr" % r[2], "%s-Sağ Sentetik" % r[0], Vector3(0.094 * kx, y_f, float(r[1])), s_sz))
+	if is_atlas:
+		for block in blocks:
+			block["grade"] = "syntactic_400m"
+			block["compressibility_per_m"] = FOAM_GRADES["syntactic_400m"]["compressibility_per_m"]
 	return blocks
 
 
 static func build_default_ballast_weights(variant_id: String, hull_size: Vector3) -> Array[Dictionary]:
+	variant_id = ROVConfig.platform_for(variant_id)
 	var weights: Array[Dictionary] = []
 	var sx: float = clampf(hull_size.x, 0.22, 0.90)
 	var sy: float = clampf(hull_size.y, 0.16, 0.50)
 	var sz: float = clampf(hull_size.z, 0.24, 1.05)
 
 	if variant_id == "bluerov2_heavy":
-		# 3.40 kg lead calibrated to +0.18 kgf in 1025 seawater & 0.0° static pitch with 2x front LEDs
+		# 3.40 kg keel lead with eight MITRAS units.
 		weights.append(make_ballast_weight("w_fl", "Ön-Sol 500g Kurşun", Vector3(-0.180, -0.088, -0.092), 0.500, "lead"))
 		weights.append(make_ballast_weight("w_fr", "Ön-Sağ 500g Kurşun", Vector3(0.180, -0.088, -0.092), 0.500, "lead"))
 		weights.append(make_ballast_weight("w_ml", "Orta-Sol 500g Kurşun", Vector3(-0.180, -0.088, 0.015), 0.500, "lead"))
@@ -394,17 +422,17 @@ static func build_default_ballast_weights(variant_id: String, hull_size: Vector3
 		weights.append(make_ballast_weight("w_tl", "Arka-Sol Trim 200g", Vector3(-0.180, -0.088, 0.155), 0.200, "lead"))
 		weights.append(make_ballast_weight("w_tr", "Arka-Sağ Trim 200g", Vector3(0.180, -0.088, 0.155), 0.200, "lead"))
 	elif variant_id == "torpedo_hybrid":
-		# 3.00 kg keel lead calibrated to +0.16 kgf in 1025 seawater & 0.0° static pitch
+		# 3.00 kg keel lead with six MITRAS units.
 		weights.append(make_ballast_weight("w_kf", "Karina-Ön 1000g Kurşun", Vector3(0.0, -0.102, -0.145), 1.000, "lead"))
 		weights.append(make_ballast_weight("w_km", "Karina-Orta 1000g Kurşun", Vector3(0.0, -0.102, 0.000), 1.000, "lead"))
 		weights.append(make_ballast_weight("w_ka", "Karina-Arka 1000g Kurşun", Vector3(0.0, -0.102, 0.116), 1.000, "lead"))
 	elif variant_id == "goliath_catamaran":
-		# 5.30 kg pontoon keel lead calibrated to +0.20 kgf in 1025 seawater & 0.0° static pitch
+		# 7.63 kg pontoon lead with eight UTRAS units.
 		for side in [-1.0, 1.0]:
 			var s_lbl: String = "Sağ" if side > 0 else "Sol"
-			weights.append(make_ballast_weight("w_gf_%s" % s_lbl, "Ön-%s 800g" % s_lbl, Vector3(side * 0.190, -0.138, -0.155), 0.800, "lead"))
-			weights.append(make_ballast_weight("w_gm_%s" % s_lbl, "Orta-%s 1000g" % s_lbl, Vector3(side * 0.190, -0.138, 0.000), 1.000, "lead"))
-			weights.append(make_ballast_weight("w_ga_%s" % s_lbl, "Arka-%s 850g" % s_lbl, Vector3(side * 0.190, -0.138, 0.175), 0.850, "lead"))
+			weights.append(make_ballast_weight("w_gf_%s" % s_lbl, "Ön-%s 1360g" % s_lbl, Vector3(side * 0.190, -0.138, -0.155), 1.360, "lead"))
+			weights.append(make_ballast_weight("w_gm_%s" % s_lbl, "Orta-%s 1080g" % s_lbl, Vector3(side * 0.190, -0.138, 0.000), 1.080, "lead"))
+			weights.append(make_ballast_weight("w_ga_%s" % s_lbl, "Arka-%s 1375g" % s_lbl, Vector3(side * 0.190, -0.138, 0.175), 1.375, "lead"))
 	elif variant_id == "micro_observer":
 		# 0.80 kg lower keel lead calibrated to +0.12 kgf in 1025 seawater & 0.0° static pitch
 		weights.append(make_ballast_weight("w_ml", "Alt-Sol 250g Kurşun", Vector3(-0.050, -0.095, 0.025), 0.250, "lead"))
@@ -414,7 +442,7 @@ static func build_default_ballast_weights(variant_id: String, hull_size: Vector3
 	elif variant_id == "cad":
 		return []
 	else:
-		# BlueROV2 Standard calibrated 2.50 kg total lead (+0.20 kgf in 1025 seawater, 0.0° static pitch!)
+		# 2.50 kg keel lead with six MITRAS units.
 		var kx: float = sx / 0.338
 		var ky: float = sy / 0.254
 		var kz: float = sz / 0.457
@@ -446,7 +474,7 @@ static func _build_bare_chassis_parts(config: ROVConfig) -> Array[Dictionary]:
 			}
 		]
 
-	var vid: String = config.variant_id
+	var vid: String = config.platform_id()
 	var sx: float = clampf(config.hull_size_hint.x, 0.20, 1.10)
 	var sy: float = clampf(config.hull_size_hint.y, 0.14, 0.60)
 	var sz: float = clampf(config.hull_size_hint.z, 0.22, 1.25)
@@ -503,7 +531,8 @@ static func _accum_elem(
 	compress_per_m: float,
 	drag_area_v: Vector3 = Vector3.ZERO,
 	cd_val: float = 1.05,
-	exclude_rot_drag: bool = false
+	exclude_rot_drag: bool = false,
+	cod_surf_scale: float = 1.0
 ) -> void:
 	var comp_f: float = clampf(1.0 - compress_per_m * maxf(0.0, depth_m), 0.75, 1.0)
 	var v_0: float = maxf(0.0, vol_0_l)
@@ -515,7 +544,7 @@ static func _accum_elem(
 	acc["cob_num"] = (acc["cob_num"] as Vector3) + cob_pos * v_d
 	acc["comp_num"] = float(acc["comp_num"]) + v_0 * compress_per_m
 	var surf_a: float = size_m.x * size_m.y + size_m.y * size_m.z + size_m.x * size_m.z
-	var w_cod: float = maxf(0.002, drag_area_v.length() * 6.0 + surf_a)
+	var w_cod: float = maxf(0.002, drag_area_v.length() * 6.0 + surf_a * cod_surf_scale)
 	acc["cod_num"] = (acc["cod_num"] as Vector3) + pos_m * w_cod
 	acc["cod_weight_sum"] = float(acc["cod_weight_sum"]) + w_cod
 	acc["extra_drag_area"] = (acc["extra_drag_area"] as Vector3) + drag_area_v
@@ -531,6 +560,24 @@ static func _accum_elem(
 		"cd": cd_val,
 		"exclude_rot_drag": exclude_rot_drag,
 	})
+
+
+# Use the same transform as the visual accessory for mass, buoyancy, parallel
+# axis inertia and drag. Legacy equipment keeps its calibrated reference pose.
+static func _accum_mounted(acc: Dictionary, depth: float, kind: String, spec: Dictionary,
+		mount: Dictionary, default_pos: Vector3, cd: float) -> void:
+	var pos: Vector3 = mount.get("position", default_pos)
+	var size_m: Vector3 = spec["size"]
+	var area: Vector3 = spec.drag_area
+	if not mount.is_empty():
+		var angles: Vector3 = mount.rotation_deg
+		var b := Basis.from_euler(angles * (PI / 180.0), EULER_ORDER_YXZ)
+		# Rotate the second moments (not the enclosing bounding box). Project
+		# frontal areas independently along each vehicle axis.
+		var moments := Basis(b.x*b.x, b.y*b.y, b.z*b.z) * (size_m*size_m)
+		size_m = Vector3(sqrt(moments.x), sqrt(moments.y), sqrt(moments.z))
+		area = Basis(b.x.abs(), b.y.abs(), b.z.abs()) * area
+	_accum_elem(acc, depth, kind, pos, pos, size_m, float(spec.mass_kg), float(spec.vol_l), 0.0, area, cd)
 
 
 static func solve(config: ROVConfig, water_density_override: float = -1.0, depth_m: float = 0.0) -> Dictionary:
@@ -572,7 +619,20 @@ static func solve(config: ROVConfig, water_density_override: float = -1.0, depth
 
 	# 2) Pressure Electronics Enclosure (for parametric configs; CAD hulls already include their tube in cad_base)
 	var encl: Dictionary = config.enclosure
-	var encl_crush_m: float = float(encl.get("crush_depth_m", 100.0))
+	var encl_id: String = str(encl.get("id", ""))
+	var encl_raw_crush: float = float(encl.get("crush_depth_m", 100.0))
+	var encl_crush_m: float = config.crush_depth_m if config.crush_depth_m > 1.0 else encl_raw_crush
+	if not encl.is_empty():
+		var default_encl_id: String = _default_enclosure_id_for_variant(config.platform_id())
+		var had_last: bool = config.has_meta("_last_enclosure_id")
+		var last_encl_id: String = str(config.get_meta("_last_enclosure_id", ""))
+		if had_last and last_encl_id != encl_id:
+			encl_crush_m = encl_raw_crush
+			config.set_meta("_last_enclosure_id", encl_id)
+		elif not had_last:
+			if config.cad_file_path.is_empty() and encl_id != default_encl_id:
+				encl_crush_m = encl_raw_crush
+			config.set_meta("_last_enclosure_id", encl_id)
 	if config.cad_file_path.is_empty() and not encl.is_empty():
 		var ep: Vector3 = _v3_from(encl.get("position", [0.0, 0.012, 0.015]), Vector3(0.0, 0.012, 0.015))
 		var e_len: float = float(encl.get("length_m", 0.30))
@@ -606,8 +666,9 @@ static func solve(config: ROVConfig, water_density_override: float = -1.0, depth
 		var f_vol_l: float = vol_m3 * 1000.0
 		var f_pos: Vector3 = _v3_from(fb.get("position", [0.0, 0.10, 0.0]), Vector3(0.0, 0.10, 0.0))
 		var f_comp: float = clampf(float(fb.get("compressibility_per_m", 0.00028)), 0.0, 0.005)
-		var f_da := Vector3(eff_sz.y * eff_sz.z * 0.45, eff_sz.x * eff_sz.z * 0.45, eff_sz.x * eff_sz.y * 0.35)
-		_accum_elem(acc_st, depth_m, "foam", f_pos, f_pos, eff_sz, f_mass, f_vol_l, f_comp, Vector3.ZERO if config.cad_file_path.is_empty() else f_da, 1.15, false)
+		var is_cad_foam: bool = not config.cad_file_path.is_empty()
+		var f_da := Vector3(eff_sz.y * eff_sz.z * (0.18 if is_cad_foam else 0.45), eff_sz.x * eff_sz.z * (0.22 if is_cad_foam else 0.45), eff_sz.x * eff_sz.y * (0.18 if is_cad_foam else 0.35))
+		_accum_elem(acc_st, depth_m, "foam", f_pos, f_pos, eff_sz, f_mass, f_vol_l, f_comp, Vector3.ZERO if not is_cad_foam else f_da, 1.10 if is_cad_foam else 1.15, false, 0.28 if is_cad_foam else 1.0)
 
 	# 4) Free Lead / Steel Ballast Weights
 	for bw_raw in config.ballast_weights:
@@ -623,8 +684,10 @@ static func solve(config: ROVConfig, water_density_override: float = -1.0, depth
 		var b_pos: Vector3 = _v3_from(bw.get("position", [0.0, -0.09, 0.0]), Vector3(0.0, -0.09, 0.0))
 		_accum_elem(acc_st, depth_m, "ballast", b_pos, b_pos, Vector3(side_m, side_m * 0.7, side_m * 1.4), bm_kg, b_vol_l, 0.0, Vector3.ZERO, 1.0, false)
 
-	# 5) Mounted Thrusters (authentic dry mass & submerged displacement on hull corners!)
+	# 5) Mounted Thrusters (authentic dry mass & submerged displacement on hull corners; skip CAD-clustered!)
 	for t in config.thrusters:
+		if bool(t.get("from_cad_cluster", false)) or not config.cad_file_path.is_empty():
+			continue
 		var mdl: String = str(t.get("model", "T200"))
 		var lib: Dictionary = ROVConfig.THRUSTER_LIBRARY.get(mdl, ROVConfig.THRUSTER_LIBRARY["T200"]) as Dictionary
 		var tm: float = float(t.get("mass_kg", lib.get("mass_kg", 0.344)))
@@ -632,26 +695,37 @@ static func solve(config: ROVConfig, water_density_override: float = -1.0, depth
 		var tp: Vector3 = ROVConfig.get_thruster_pos_local(t)
 		_accum_elem(acc_st, depth_m, "thruster", tp, tp, Vector3(0.09, 0.09, 0.11), tm, tv, 0.0, Vector3.ZERO, 1.0, false)
 
-	# 6) Enabled Lumen LED Headlights (0..6 positionable)
+	# 6) Enabled Lumen LED Headlights (0..6 positionable; skip default non-user LEDs on CAD imports!)
 	var led_spec: Dictionary = ACCESSORY_SPECS["lumen_led"] as Dictionary
-	for l_raw in config.lights:
-		if not (l_raw is Dictionary):
-			continue
-		var ld: Dictionary = l_raw as Dictionary
+	# Match the two mounted lamps and the actual sensor stations on the micro hull.
+	var micro_hull := config.platform_id() == "micro_observer" and config.cad_file_path.is_empty()
+	var micro_slots := ROVAssetLoader.get_variant_slots(config.platform_id()) if micro_hull else {}
+	var external_led_pitch := 0.0
+	for light_index in config.lights.size():
+		var ld: Dictionary = config.lights[light_index]
 		if not bool(ld.get("enabled", true)):
 			continue
-		var lp: Vector3 = _v3_from(ld.get("position", [0.0, 0.05, -0.22]), Vector3(0.0, 0.05, -0.22))
-		_accum_elem(
-			acc_st, depth_m,
-			"accessory_led", lp, lp,
-			led_spec["size"] as Vector3,
-			float(led_spec["mass_kg"]),
-			float(led_spec["vol_l"]),
-			0.0,
-			led_spec["drag_area"] as Vector3,
-			1.05,
-			false
-		)
+		if not config.cad_file_path.is_empty() and not bool(ld.get("user_added", false)):
+			continue
+		var mount := {}
+		if light_index >= 2:
+			var key := str(ld.get("mount_id", "led_%d" % (light_index - 2)))
+			mount = Bracket.record(config.accessories, key)
+			if micro_hull and mount.is_empty():
+				continue
+		var lp := _v3_from(ld.get("position"), Vector3(0.0, 0.05, -0.22))
+		var before: Vector3 = acc_st.cod_num
+		_accum_mounted(acc_st, depth_m, "accessory_led", led_spec, mount, lp, 1.05)
+		if not mount.is_empty():
+			external_led_pitch += acc_st.cod_num.y - before.y
+
+	# The faired AKIN hull and four opposed ducts are symmetric about the
+	# thrust line. Internal foam and lead affect trim, not the wet silhouette.
+	# External tools added below still shift the center of drag.
+	if config.akin_quad and config.cad_file_path.is_empty():
+		var shell_drag: Vector3 = acc_st["cod_num"]
+		shell_drag.y = external_led_pitch
+		acc_st["cod_num"] = shell_drag
 
 	# 7) Detachable Equipment Modules (Single-slot mutually exclusive Front Tool / Heavy Arm + Sensors)
 	var acc: Dictionary = config.accessories
@@ -667,11 +741,12 @@ static func solve(config: ROVConfig, water_density_override: float = -1.0, depth
 
 	if bool(acc.get("has_sonar", false)):
 		var ss: Dictionary = ACCESSORY_SPECS["ping360_sonar"] as Dictionary
-		_accum_elem(acc_st, depth_m, "accessory_sonar", ss["pos"] as Vector3, ss["pos"] as Vector3, ss["size"] as Vector3, float(ss["mass_kg"]), float(ss["vol_l"]), 0.0, ss["drag_area"] as Vector3, 1.10, false)
+		_accum_mounted(acc_st, depth_m, "accessory_sonar", ss, Bracket.record(acc, "sonar"), ss.pos, 1.10)
 
 	if bool(acc.get("has_altimeter", false)):
 		var als: Dictionary = ACCESSORY_SPECS["ping1d_altimeter"] as Dictionary
-		_accum_elem(acc_st, depth_m, "accessory_alt", als["pos"] as Vector3, als["pos"] as Vector3, als["size"] as Vector3, float(als["mass_kg"]), float(als["vol_l"]), 0.0, als["drag_area"] as Vector3, 1.05, false)
+		var als_pos := _v3_from(micro_slots.get("Slot_Ping1D", {}).get("pos"), als["pos"])
+		_accum_mounted(acc_st, depth_m, "accessory_alt", als, Bracket.record(acc, "altimeter"), als_pos, 1.05)
 
 	if bool(acc.get("has_dvl", false)):
 		var ds: Dictionary = ACCESSORY_SPECS["dvl_a50"] as Dictionary
@@ -679,7 +754,8 @@ static func solve(config: ROVConfig, water_density_override: float = -1.0, depth
 
 	if bool(acc.get("has_lasers", false)):
 		var las: Dictionary = ACCESSORY_SPECS["scaling_lasers"] as Dictionary
-		_accum_elem(acc_st, depth_m, "accessory_lasers", las["pos"] as Vector3, las["pos"] as Vector3, las["size"] as Vector3, float(las["mass_kg"]), float(las["vol_l"]), 0.0, las["drag_area"] as Vector3, 1.0, false)
+		var las_pos := _v3_from(micro_slots.get("Slot_ScalingLasers", {}).get("pos"), las["pos"])
+		_accum_mounted(acc_st, depth_m, "accessory_lasers", las, Bracket.record(acc, "lasers"), las_pos, 1.0)
 
 	if bool(acc.get("extra_battery", false)):
 		var bs: Dictionary = ACCESSORY_SPECS["extra_battery"] as Dictionary
@@ -689,7 +765,9 @@ static func solve(config: ROVConfig, water_density_override: float = -1.0, depth
 	if aux_raw is Dictionary and bool((aux_raw as Dictionary).get("enabled", false)):
 		var ac_spec: Dictionary = ACCESSORY_SPECS["aux_fixed_camera"] as Dictionary
 		var ac_p: Vector3 = _v3_from((aux_raw as Dictionary).get("position", ac_spec["pos"]), ac_spec["pos"] as Vector3)
-		_accum_elem(acc_st, depth_m, "accessory_aux_cam", ac_p, ac_p, ac_spec["size"] as Vector3, float(ac_spec["mass_kg"]), float(ac_spec["vol_l"]), 0.0, ac_spec["drag_area"] as Vector3, 1.05, false)
+		if micro_hull:
+			ac_p = _v3_from(micro_slots.get("Slot_AuxCam_Rear", {}).get("pos"), ac_p)
+		_accum_mounted(acc_st, depth_m, "accessory_aux_cam", ac_spec, Bracket.record(acc, "camera"), ac_p, 1.05)
 
 	var total_m: float = maxf(0.5, float(acc_st["total_m"]))
 	var total_vol_0: float = float(acc_st["total_vol_0"])
@@ -735,11 +813,11 @@ static func solve(config: ROVConfig, water_density_override: float = -1.0, depth
 	var bsy: float = maxf(0.12, hs.y)
 	var bsz: float = maxf(0.20, hs.z)
 	var half_rho: float = 0.5 * rho
-	var base_cd_z: float = 0.68 if config.variant_id == "torpedo_hybrid" else 0.88
+	var base_cd_z: float = 0.68 if config.platform_id() == "torpedo_hybrid" else 0.88
 	var base_area := Vector3(bsy * bsz * 0.54, bsx * bsz * 0.64, bsx * bsy * 0.50)
-	if config.variant_id == "torpedo_hybrid":
+	if config.platform_id() == "torpedo_hybrid":
 		base_area = Vector3(bsy * bsz * 0.62, bsx * bsz * 0.62, bsx * bsy * 0.24)
-	elif config.variant_id == "micro_observer":
+	elif config.platform_id() == "micro_observer":
 		base_area = Vector3(bsy * bsz * 0.45, bsx * bsz * 0.48, bsx * bsy * 0.42)
 
 	var total_area: Vector3 = base_area + extra_drag_area
@@ -830,6 +908,41 @@ static func compute_free_surface_bg_loss(config: ROVConfig, leak_water_kg: float
 	return i_surf / v_disp_m3
 
 
+static func compute_free_surface_bg_loss_pitch(config: ROVConfig, leak_water_kg: float, water_density: float) -> float:
+	# Longitudinal Free Surface Effect: I_L = w * L^3 / 12 (destabilizes pitch)
+	if config == null or leak_water_kg <= 0.02:
+		return 0.0
+	var encl: Dictionary = config.enclosure
+	var inner_l: float = float(encl.get("inner_air_volume_l", 2.43))
+	var max_w_kg: float = maxf(0.1, inner_l * 0.001 * water_density)
+	var fill_frac: float = clampf(leak_water_kg / max_w_kg, 0.0, 1.0)
+	if fill_frac <= 0.05 or fill_frac >= 0.90:
+		return 0.0
+	var l_tube: float = float(encl.get("length_m", 0.30))
+	var r_in: float = float(encl.get("inner_radius_m", 0.051))
+	var chord_term: float = maxf(0.0, 1.0 - pow(2.0 * fill_frac - 1.0, 2.0))
+	var w_su: float = 2.0 * r_in * sqrt(chord_term)
+	var i_long: float = (1.0 / 12.0) * w_su * pow(l_tube, 3.0)
+	var v_disp_m3: float = maxf(0.001, config.displaced_volume_liters * 0.001)
+	return i_long / v_disp_m3
+
+
+static func compute_free_surface_torque_local(
+	config: ROVConfig,
+	leak_water_kg: float,
+	water_density: float,
+	buoy_force_n: float,
+	euler_yxz: Vector3
+) -> Vector3:
+	var loss_roll: float = compute_free_surface_bg_loss(config, leak_water_kg, water_density)
+	var loss_pitch: float = compute_free_surface_bg_loss_pitch(config, leak_water_kg, water_density)
+	return Vector3(
+		sin(euler_yxz.x) * loss_pitch,
+		0.0,
+		sin(euler_yxz.z) * loss_roll
+	) * buoy_force_n
+
+
 static func compute_ballast_recommendation(config: ROVConfig) -> Dictionary:
 	var sol: Dictionary = solve(config)
 	var rho: float = config.water_density
@@ -876,7 +989,7 @@ static func compute_ballast_recommendation(config: ROVConfig) -> Dictionary:
 	elif delta_net < -0.14:
 		var excess_lead_g: int = int(roundf(((-delta_net) / lead_eff_factor) * 1000.0 / 50.0)) * 50
 		excess_lead_g = maxi(50, excess_lead_g)
-		var dir_hint: String = "ön" if bz_err_m < -0.003 else ("arka" if bz_err_m > 0.003 else "alt")
+		var dir_hint: String = "ön" if bz_err_m > 0.003 else ("arka" if bz_err_m < -0.003 else "alt")
 		if config.ballast_weights.is_empty():
 			return {
 				"action": "add_foam",
@@ -913,16 +1026,57 @@ static func build_keepout_zones(config: ROVConfig) -> Array[Dictionary]:
 	var zones: Array[Dictionary] = []
 	if config == null:
 		return zones
-	for t in config.thrusters:
+	var is_cad_hull: bool = not config.cad_file_path.is_empty()
+	for index in config.thrusters.size():
+		var t: Dictionary = config.thrusters[index]
 		var tp: Vector3 = ROVConfig.get_thruster_pos_local(t)
 		var td: Vector3 = ROVConfig.get_thruster_force_dir_local(t).normalized()
-		zones.append({"kind": "sphere", "pos": tp, "radius": 0.092, "label": str(t.get("name", "motor"))})
+		# The micro hull's rendered motors sit outside the shell on struts.
+		# The mixer uses shorter lever arms, which would exclude the entire crown.
+		if config.platform_id() == "micro_observer" and not is_cad_hull and t.get("model") == "M100":
+			var mounts := [Vector3(0.146, 0, 0.088), Vector3(-0.146, 0, 0.088),
+				Vector3(0.162, 0.012, -0.008), Vector3(-0.162, 0.012, -0.008)]
+			if index < mounts.size():
+				tp = mounts[index]
+		var sph_r: float = 0.092
+		var jet_r: float = 0.068
+		var jet_half: float = 0.14
+		if is_cad_hull:
+			# Realistic Kort-shroud keep-out radii so CAD auto-balance seats foam flush on chassis rails
+			var mdl: String = str(t.get("model", t.get("brand", "T200"))).to_upper()
+			if mdl.contains("UTRAS") or mdl.contains("T500"):
+				sph_r = 0.075
+				jet_r = 0.062
+				jet_half = 0.24 if absf(td.y) > 0.70 else 0.12
+			elif mdl.contains("M100") or mdl.contains("T100"):
+				sph_r = 0.044
+				jet_r = 0.038
+				jet_half = 0.18 if absf(td.y) > 0.70 else 0.10
+			else:
+				sph_r = 0.056
+				jet_r = 0.048
+				jet_half = 0.24 if absf(td.y) > 0.70 else 0.11
+		zones.append({"kind": "sphere", "pos": tp, "radius": sph_r, "label": str(t.get("name", "motor"))})
 		# Jet intake & exhaust corridor along thrust axis
-		zones.append({"kind": "capsule", "a": tp - td * 0.14, "b": tp + td * 0.14, "radius": 0.068, "label": "jet"})
+		zones.append({"kind": "capsule", "a": tp - td * jet_half, "b": tp + td * jet_half, "radius": jet_r, "label": "jet"})
 
-	var slots: Dictionary = ROVAssetLoader.get_variant_slots(config.variant_id) if config.cad_file_path.is_empty() else {}
-	for sname in ["Slot_Ping360", "Slot_AuxCam_Down", "Slot_AuxCam_Rear", "Slot_AuxCam_Fwd", "Slot_ScalingLasers", "Slot_Ping1D", "Slot_DVL"]:
-		if slots.has(sname):
+	var slots: Dictionary = ROVAssetLoader.get_variant_slots(config.platform_id()) if config.cad_file_path.is_empty() else {}
+	var slot_keys := {
+		"Slot_Ping360": "sonar", "Slot_AuxCam_Down": "camera", "Slot_AuxCam_Rear": "camera",
+		"Slot_AuxCam_Fwd": "camera", "Slot_ScalingLasers": "lasers", "Slot_Ping1D": "altimeter", "Slot_DVL": "",
+	}
+	var moved := {}
+	for key in ["sonar", "camera", "lasers", "altimeter"]:
+		var entry := Bracket.record(config.accessories, key)
+		if entry.is_empty():
+			continue
+		moved[key] = true
+		var mounted: bool = config.has_aux_camera() if key == "camera" else bool(config.accessories.get("has_" + key, false))
+		if mounted:
+			zones.append({"kind":"sphere", "pos":entry.position, "radius":0.065, "label":key})
+			zones.append({"kind":"capsule", "a":entry.anchor, "b":entry.position, "radius":0.015, "label":"support"})
+	for sname in slot_keys:
+		if slots.has(sname) and not moved.has(slot_keys[sname]):
 			var sd: Dictionary = slots[sname] as Dictionary
 			var sp_arr: Variant = sd.get("pos", sd.get("position", []))
 			if sp_arr is Array and (sp_arr as Array).size() >= 3:
@@ -931,10 +1085,16 @@ static func build_keepout_zones(config: ROVConfig) -> Array[Dictionary]:
 
 	for c in config.cameras:
 		var cp: Vector3 = _v3_from(c.get("position", [0.0, 0.0, -0.18]), Vector3(0.0, 0.0, -0.18))
-		zones.append({"kind": "sphere", "pos": cp, "radius": 0.068, "label": "camera"})
-	for l in config.lights:
-		var lp: Vector3 = _v3_from(l.get("position", [0.0, 0.05, -0.22]), Vector3(0.0, 0.05, -0.22))
-		zones.append({"kind": "sphere", "pos": lp, "radius": 0.055, "label": "led"})
+		zones.append({"kind": "sphere", "pos": cp, "radius": 0.038 if is_cad_hull else 0.068, "label": "camera"})
+	for i in config.lights.size():
+		var l: Dictionary = config.lights[i]
+		var lp: Vector3 = _v3_from(l.get("position"), Vector3(0.0, 0.05, -0.22))
+		if i >= 2:
+			var entry := Bracket.record(config.accessories, str(l.get("mount_id", "led_%d" % (i - 2))))
+			if not entry.is_empty():
+				lp = entry.position
+				zones.append({"kind":"capsule", "a":entry.anchor, "b":lp, "radius":0.015, "label":"support"})
+		zones.append({"kind": "sphere", "pos": lp, "radius": 0.032 if is_cad_hull else 0.055, "label": "led"})
 	return zones
 
 
@@ -947,15 +1107,28 @@ static func _point_to_seg_dist(p: Vector3, a: Vector3, b: Vector3) -> float:
 	return p.distance_to(a + ab * t)
 
 
-static func is_box_violating_keepout(pos: Vector3, half_size: Vector3, zones: Array[Dictionary]) -> bool:
+static func is_box_violating_keepout(pos: Vector3, half_size: Vector3, zones: Array[Dictionary], exact_capsule: bool = false) -> bool:
 	var r_eff: float = maxf(half_size.x, maxf(half_size.y, half_size.z)) * 0.65
 	for z in zones:
 		var kind: String = str(z.get("kind", "sphere"))
 		var zr: float = float(z.get("radius", 0.08))
 		if kind == "capsule":
-			var d_seg: float = _point_to_seg_dist(pos, z["a"] as Vector3, z["b"] as Vector3)
-			if d_seg < zr + r_eff:
-				return true
+			if exact_capsule:
+				var a: Vector3 = z["a"] as Vector3
+				var b: Vector3 = z["b"] as Vector3
+				for k in range(5):
+					var sp: Vector3 = a.lerp(b, float(k) * 0.25)
+					var cl_s := Vector3(
+						clampf(sp.x, pos.x - half_size.x, pos.x + half_size.x),
+						clampf(sp.y, pos.y - half_size.y, pos.y + half_size.y),
+						clampf(sp.z, pos.z - half_size.z, pos.z + half_size.z)
+					)
+					if cl_s.distance_to(sp) < zr:
+						return true
+			else:
+				var d_seg: float = _point_to_seg_dist(pos, z["a"] as Vector3, z["b"] as Vector3)
+				if d_seg < zr + r_eff:
+					return true
 		else:
 			var zp: Vector3 = z["pos"] as Vector3
 			var closest := Vector3(
@@ -970,39 +1143,103 @@ static func is_box_violating_keepout(pos: Vector3, half_size: Vector3, zones: Ar
 
 static func _get_safe_ballast_candidates(config: ROVConfig, hx: float, y_lead: float, hz: float, zones: Array[Dictionary]) -> Array[Vector3]:
 	var cands: Array[Vector3] = []
-	var slots: Dictionary = ROVAssetLoader.get_variant_slots(config.variant_id) if config.cad_file_path.is_empty() else {}
+	var slots: Dictionary = ROVAssetLoader.get_variant_slots(config.platform_id()) if config.cad_file_path.is_empty() else {}
 	for sk in slots.keys():
 		if str(sk).begins_with("Slot_Ballast"):
 			var sd: Dictionary = slots[sk] as Dictionary
 			var sp_arr: Variant = sd.get("pos", sd.get("position", []))
 			if sp_arr is Array and (sp_arr as Array).size() >= 3:
 				var sp := Vector3(float(sp_arr[0]), float(sp_arr[1]), float(sp_arr[2]))
-				if not is_box_violating_keepout(sp, Vector3(0.020, 0.015, 0.025), zones):
-					cands.append(sp)
+				# Slide inward on the skid rail when a jet blocks its end. A
+				# midship weight cannot correct pitch even with more foam.
+				var rail := config.platform_id() == "bluerov2_heavy" and str(sd.get("host_part", "")).begins_with("BallastRail")
+				for step in range(10 if rail else 1):
+					var spot := Vector3(sp.x, sp.y, sp.z * (1.0 - 0.1 * step))
+					if not is_box_violating_keepout(spot, Vector3(0.020, 0.015, 0.025), zones):
+						cands.append(spot)
+						break
 	if cands.is_empty():
-		for sz_f in [hz * 0.72, 0.0, -hz * 0.72]:
-			for sx_f in [-hx * 0.80, hx * 0.80]:
-				var p := Vector3(sx_f, y_lead, sz_f)
-				if not is_box_violating_keepout(p, Vector3(0.020, 0.015, 0.025), zones):
+		var is_cad_b: bool = not config.cad_file_path.is_empty()
+		var z_list: Array = [hz * 0.72, 0.0, -hz * 0.72, hz * 0.45, -hz * 0.45] if is_cad_b else [hz * 0.72, 0.0, -hz * 0.72]
+		var x_list: Array = [-hx * 0.80, hx * 0.80, -hx * 0.32, hx * 0.32, 0.0] if is_cad_b else [-hx * 0.80, hx * 0.80]
+		for sz_f in z_list:
+			for sx_f in x_list:
+				var p := Vector3(float(sx_f), y_lead, float(sz_f))
+				if not is_box_violating_keepout(p, Vector3(0.020, 0.015, 0.025), zones, is_cad_b):
 					cands.append(p)
 	return cands
 
 
-static func _find_safe_foam_pair(hx: float, y_foam: float, hz: float, fsz: Vector3, bias_z: float, zones: Array[Dictionary]) -> Array[Vector3]:
+static func _find_safe_foam_pair(hx: float, y_foam: float, hz: float, fsz: Vector3, bias_z: float, zones: Array[Dictionary], is_cad_hull: bool = true) -> Array[Vector3]:
 	var half_s: Vector3 = fsz * 0.5
-	var z_trials: Array[float] = [bias_z, clampf(bias_z - 0.04, -hz, hz), clampf(bias_z + 0.04, -hz, hz), -hz * 0.80, -hz * 0.65, hz * 0.72, 0.0, -hz * 0.45, hz * 0.45]
-	# Keep auto-added foam seated onto the upper syntactic deck (max +4.2 cm above y_foam, bottom always overlapping deck!)
-	var y_trials: Array[float] = [y_foam, y_foam + 0.016, y_foam + 0.030, y_foam + 0.042, y_foam - 0.010]
-	var x_offs: Array[float] = [clampf(hx * 0.65, 0.062, 0.22), clampf(hx * 0.55, 0.055, 0.18), clampf(hx * 0.78, 0.072, 0.25), clampf(hx * 0.42, 0.045, 0.14)]
-	for yt in y_trials:
+	var z_trials: Array[float] = [bias_z, 0.0, clampf(bias_z - 0.04, -hz, hz), clampf(bias_z + 0.04, -hz, hz), -hz * 0.45, hz * 0.45, -hz * 0.72, hz * 0.72]
+	# Strictly seat CAD foam flush onto the real chassis deck (ZERO mid-air levitation!)
+	var y_trials: Array = [y_foam] if is_cad_hull else [y_foam, y_foam + 0.014, y_foam + 0.026, y_foam + 0.036, y_foam - 0.010]
+	var x_offs: Array[float] = [clampf(hx * 0.55, 0.055, 0.18), clampf(hx * 0.65, 0.062, 0.22), clampf(hx * 0.42, 0.045, 0.14), clampf(hx * 0.78, 0.072, 0.25), 0.0]
+	if is_cad_hull:
+		for yt_sv in y_trials:
+			var yt_s: float = float(yt_sv)
+			for z_sep_f in [0.52, 0.44, 0.58, 0.38]:
+				var z_off: float = maxf(half_s.z + 0.006, hz * z_sep_f)
+				var p_fwd := Vector3(0.0, yt_s, clampf(bias_z * 0.25 - z_off, -hz * 0.84, -half_s.z * 0.6))
+				var p_aft := Vector3(0.0, yt_s, clampf(bias_z * 0.25 + z_off, half_s.z * 0.6, hz * 0.84))
+				if p_aft.z - p_fwd.z > fsz.z + 0.004:
+					if not is_box_violating_keepout(p_fwd, half_s, zones, true) and not is_box_violating_keepout(p_aft, half_s, zones, true):
+						return [p_fwd, p_aft]
+	for yt_v in y_trials:
+		var yt: float = float(yt_v)
 		for zt in z_trials:
 			for xo in x_offs:
-				var pl := Vector3(-xo, yt, zt)
-				var pr := Vector3(xo, yt, zt)
-				if not is_box_violating_keepout(pl, half_s, zones) and not is_box_violating_keepout(pr, half_s, zones):
-					return [pl, pr]
+				if xo <= 0.001:
+					var side_x: float = half_s.x + 0.002
+					var pl_c := Vector3(-side_x, yt, zt)
+					var pr_c := Vector3(side_x, yt, zt)
+					if not is_box_violating_keepout(pl_c, half_s, zones, is_cad_hull) and not is_box_violating_keepout(pr_c, half_s, zones, is_cad_hull):
+						return [pl_c, pr_c]
+					if not is_cad_hull:
+						var pc := Vector3(0.0, yt, zt)
+						if not is_box_violating_keepout(pc, half_s, zones, false):
+							return [pc, pc]
+				else:
+					var pl := Vector3(-xo, yt, zt)
+					var pr := Vector3(xo, yt, zt)
+					if not is_box_violating_keepout(pl, half_s, zones, is_cad_hull) and not is_box_violating_keepout(pr, half_s, zones, is_cad_hull):
+						return [pl, pr]
 	return []
 
+
+static func _foam_centers(mounts: Array[Vector3], size: Vector3, zones: Array[Dictionary]) -> Array[Vector3]:
+	var half := size * 0.5
+	var centers: Array[Vector3] = []
+	for mount in mounts:
+		if mount.x < half.x + 0.001:
+			continue
+		var right := mount + Vector3.UP * half.y
+		var left := Vector3(-right.x, right.y, right.z)
+		if not is_box_violating_keepout(left, half, zones) and not is_box_violating_keepout(right, half, zones):
+			centers.append(right)
+	return centers
+
+
+static func _seat_pair(left: Dictionary, right: Dictionary, center: Vector3) -> void:
+	left["position"] = [-center.x, center.y, center.z]
+	right["position"] = [center.x, center.y, center.z]
+
+
+static func _trim_foam_pitch(config: ROVConfig, mounts: Array[Vector3], zones: Array[Dictionary], rho: float) -> void:
+	# Auto blocks are appended together after the design foam.
+	var left := config.foam_blocks[-2]
+	var right := config.foam_blocks[-1]
+	var size := _v3_from(right["base_size_m"], Vector3.ZERO)
+	var best := _v3_from(right["position"], Vector3.ZERO)
+	var best_pitch := INF
+	for center in _foam_centers(mounts, size, zones):
+		_seat_pair(left, right, center)
+		var pitch := absf(float(solve(config, rho)["static_pitch_deg"]))
+		if pitch < best_pitch:
+			best_pitch = pitch
+			best = center
+	_seat_pair(left, right, best)
 
 static func _get_symmetric_ballast_pairs(config: ROVConfig, hx: float, y_lead: float, hz: float, zones: Array[Dictionary]) -> Dictionary:
 	## Groups safe Slot_Ballast_* locations into front/aft symmetric left-right pairs.
@@ -1047,6 +1284,50 @@ static func _get_symmetric_ballast_pairs(config: ROVConfig, hx: float, y_lead: f
 	}
 
 
+static func _trim_existing_lead(config: ROVConfig, sol: Dictionary, rho: float, target: float) -> bool:
+	# Try redistributing lead on three existing mounts before cutting foam or adding
+	# another block. Solve for total mass change and its X/Z moments, including
+	# water displaced by the lead. Keep the original weights if no triple fits.
+	var ratio := rho / 11340.0
+	var dm := (float(sol["net_buoyancy_kgf"]) - target) / (1.0 - ratio)
+	if dm >= -0.025 or config.ballast_weights.size() > 12:
+		return false
+	var mass := float(sol["dry_mass_kg"])
+	var displaced := mass + float(sol["net_buoyancy_kgf"])
+	var cog: Vector3 = sol["cog_offset"]
+	var cob: Vector3 = sol["cob_offset"]
+	var moment := ((mass + dm) * displaced * cob - (displaced + dm * ratio) * mass * cog) / (displaced - ratio * mass)
+	var weights: Array[Dictionary] = []
+	var columns: Array[Vector3] = []
+	for weight in config.ballast_weights:
+		if weight.get("user_locked", false) or not weight.get("enabled", true) or weight.get("density_kg_m3") != 11340.0:
+			continue
+		var point := _v3_from(weight["position"], Vector3.ZERO)
+		weights.append(weight)
+		columns.append(Vector3(1, point.x, point.z))
+	for i in weights.size():
+		for j in range(i + 1, weights.size()):
+			for k in range(j + 1, weights.size()):
+				var matrix := Basis(columns[i], columns[j], columns[k])
+				if absf(matrix.determinant()) < 0.00001:
+					continue
+				var delta := matrix.inverse() * Vector3(dm, moment.x, moment.z)
+				var original := Vector3(weights[i].mass_kg, weights[j].mass_kg, weights[k].mass_kg)
+				var result := original + delta
+				if result[result.max_axis_index()] > original[original.max_axis_index()] or result[result.min_axis_index()] < 0.005:
+					continue
+				weights[i].mass_kg = result.x
+				weights[j].mass_kg = result.y
+				weights[k].mass_kg = result.z
+				var check := solve(config, rho)
+				if check.bg_y_m >= 0.022 and absf(check.static_pitch_deg) <= 0.7 and absf(check.static_roll_deg) <= 0.55:
+					return true
+				weights[i].mass_kg = original.x
+				weights[j].mass_kg = original.y
+				weights[k].mass_kg = original.z
+	return false
+
+
 static func auto_balance_config(config: ROVConfig, target_buoyancy_kgf: float = 0.16, water_density: float = -1.0) -> Dictionary:
 	## Geometry-Safe Auto-Balance Solver:
 	##   1) Restores previous auto edits (`w_auto_*`, `foam_auto_*`, `auto_base_mass_kg`) for idempotency.
@@ -1060,32 +1341,49 @@ static func auto_balance_config(config: ROVConfig, target_buoyancy_kgf: float = 
 	config.water_density = rho
 	config.use_modular_hydrostatics = true
 
-	# 1) Remove previous auto-balance elements & restore original ballast/foam baselines for idempotency
+	# 1) Remove previous auto-balance elements & restore non-locked baselines for idempotency
 	for i in range(config.ballast_weights.size() - 1, -1, -1):
-		var bid: String = str(config.ballast_weights[i].get("id", ""))
+		var bw_i: Dictionary = config.ballast_weights[i]
+		var bid: String = str(bw_i.get("id", ""))
+		var is_locked: bool = bool(bw_i.get("user_locked", false))
 		if bid.begins_with("w_auto_"):
 			config.ballast_weights.remove_at(i)
+		elif is_locked:
+			continue
+		elif float(bw_i.get("mass_kg", 0.0)) <= 0.001 and not bw_i.has("auto_base_mass_kg"):
+			config.ballast_weights.remove_at(i)
 		else:
-			if config.ballast_weights[i].has("auto_base_mass_kg"):
-				config.ballast_weights[i]["mass_kg"] = float(config.ballast_weights[i]["auto_base_mass_kg"])
+			if bw_i.has("auto_base_mass_kg"):
+				var restored_m: float = float(bw_i["auto_base_mass_kg"])
+				if restored_m <= 0.001:
+					config.ballast_weights.remove_at(i)
+					continue
+				bw_i["mass_kg"] = restored_m
 			else:
-				config.ballast_weights[i]["auto_base_mass_kg"] = float(config.ballast_weights[i].get("mass_kg", 0.20))
-			config.ballast_weights[i]["enabled"] = true
+				bw_i["auto_base_mass_kg"] = float(bw_i.get("mass_kg", 0.20))
+			bw_i["enabled"] = true
 	for i in range(config.foam_blocks.size() - 1, -1, -1):
 		if str(config.foam_blocks[i].get("id", "")).begins_with("foam_auto_"):
 			config.foam_blocks.remove_at(i)
 
 	var keepout_zones: Array[Dictionary] = build_keepout_zones(config)
+	var is_cad_hull: bool = not config.cad_file_path.is_empty()
 	var hs: Vector3 = config.hull_size_hint
 	var hx: float = clampf(hs.x * 0.42, 0.08, 0.34)
-	var hy: float = clampf(hs.y * 0.44, 0.07, 0.24)
+	var hy: float = clampf(hs.y * 0.45, 0.055, 0.24) if is_cad_hull else clampf(hs.y * 0.44, 0.07, 0.24)
 	var hz: float = clampf(hs.z * 0.44, 0.09, 0.42)
-	var y_foam: float = hy * 0.98
-	var y_lead: float = -hy * 0.80
+	var y_foam: float = (hs.y * 0.45) if is_cad_hull else (hy * 0.98)
+	var y_lead: float = (-hs.y * 0.46) if is_cad_hull else (-hy * 0.80)
+	if is_cad_hull:
+		if config.has_meta("cad_deck_top_y"):
+			y_foam = float(config.get_meta("cad_deck_top_y"))
+		if config.has_meta("cad_deck_bottom_y"):
+			y_lead = float(config.get_meta("cad_deck_bottom_y")) - 0.005
 
 	var lead_rho: float = 11340.0
 	var lead_eff: float = maxf(0.50, 1.0 - rho / lead_rho)
-	var foam_rho: float = 480.0
+	var foam_grade := "syntactic_400m" if config.variant_id == "atlas8" else "syntactic_300m"
+	var foam_rho: float = float(FOAM_GRADES[foam_grade]["density_kg_m3"])
 	var foam_eff: float = maxf(0.25, (rho * 0.001) - (foam_rho * 0.001))
 
 	var design_foam_indices: Array[int] = []
@@ -1098,6 +1396,31 @@ static func auto_balance_config(config: ROVConfig, target_buoyancy_kgf: float = 
 	var adjusted_existing_ballast: bool = false
 	var trimmed_foam: bool = false
 	var sol: Dictionary = solve(config, rho)
+	var mounts: Array[Vector3] = []
+	var sampled_mounts := false
+	var actual_foam_cm3 := 0
+	if _trim_existing_lead(config, sol, rho, target_buoyancy_kgf):
+		adjusted_existing_ballast = true
+		sol = solve(config, rho)
+	elif config.platform_id() in ["micro_observer", "bluerov2_std"] and sol.net_buoyancy_kgf < target_buoyancy_kgf - 0.025:
+		# Preserve the keel's righting moment by trying small pads before stripping ballast.
+		mounts = ROVAssetLoader.foam_mounts(config)
+		sampled_mounts = true
+		var micro := config.platform_id() == "micro_observer"
+		for height_mm in range(20, 101, 5):
+			var size := Vector3(0.054, height_mm * 0.001, 0.076) if micro else Vector3(0.082, height_mm * 0.001, 0.110)
+			for center in _foam_centers(mounts, size, keepout_zones):
+				var left_pos := Vector3(-center.x, center.y, center.z)
+				config.foam_blocks.append(make_foam_block("foam_auto_l", "Oto Köpük Sol", left_pos, size, foam_grade))
+				config.foam_blocks.append(make_foam_block("foam_auto_r", "Oto Köpük Sağ", center, size, foam_grade))
+				if _trim_existing_lead(config, solve(config, rho), rho, target_buoyancy_kgf):
+					adjusted_existing_ballast = true
+					actual_foam_cm3 = roundi(2000000.0 * size.x * size.y * size.z)
+					sol = solve(config, rho)
+					break
+				config.foam_blocks.resize(config.foam_blocks.size() - 2)
+			if adjusted_existing_ballast:
+				break
 
 	for _pass in range(24):
 		var err_b: float = float(sol["net_buoyancy_kgf"]) - target_buoyancy_kgf
@@ -1113,7 +1436,7 @@ static func auto_balance_config(config: ROVConfig, target_buoyancy_kgf: float = 
 			var removable: Array[int] = []
 			for bi in range(config.ballast_weights.size()):
 				var bw_d: Dictionary = config.ballast_weights[bi]
-				if not bool(bw_d.get("enabled", true)) or float(bw_d.get("mass_kg", 0.0)) <= 0.005:
+				if bool(bw_d.get("user_locked", false)) or not bool(bw_d.get("enabled", true)) or float(bw_d.get("mass_kg", 0.0)) <= 0.005:
 					continue
 				var bzp: float = _v3_from(bw_d.get("position", [0.0, y_lead, 0.0]), Vector3(0.0, y_lead, 0.0)).z
 				# Keep aft counterweight when nose-heavy (p_deg < -1.5); keep bow counterweight when tail-heavy
@@ -1197,12 +1520,11 @@ static func auto_balance_config(config: ROVConfig, target_buoyancy_kgf: float = 
 
 	var auto_fwd_kg: float = 0.0
 	var auto_aft_kg: float = 0.0
-	var auto_foam_l: float = 0.0
+	var auto_foam_l: float = actual_foam_cm3 * 0.001
 	var auto_foam_z: float = 0.0
 	var safe_volume_warning: String = ""
 	var placed_lead: bool = false
-	var placed_foam: bool = false
-	var actual_foam_cm3: int = 0
+	var placed_foam := actual_foam_cm3 > 0
 
 	for _iter in range(16):
 		sol = solve(config, rho)
@@ -1221,6 +1543,7 @@ static func auto_balance_config(config: ROVConfig, target_buoyancy_kgf: float = 
 
 		# Add buoyancy via foam_auto_* ONLY if net sinking persists, severe pitch requires bow foam, or BG < 2.4 cm!
 		var foam_needed_l: float = 0.0
+		var real_lever_m: float = maxf(0.11, (y_foam + 0.024) - y_lead)
 		if err_b < -0.03:
 			foam_needed_l = (-err_b) / foam_eff
 		elif not placed_foam and absf(p_deg) > 0.9 and auto_aft_kg < 3.0 and auto_fwd_kg < 3.0:
@@ -1228,76 +1551,118 @@ static func auto_balance_config(config: ROVConfig, target_buoyancy_kgf: float = 
 			var couple_kg: float = clampf(absf(bg.z) * dry_m / maxf(0.10, hz * 1.15), 0.14, 0.72)
 			foam_needed_l = (couple_kg * lead_eff) / foam_eff
 			auto_foam_z = -hz * 0.72 if p_deg < 0.0 else hz * 0.72
-		elif not placed_foam and bg_y < 0.024:
-			var bg_couple_kg: float = clampf((0.028 - bg_y) * dry_m / 0.20, 0.28, 0.78)
+		elif bg_y < (0.025 if is_cad_hull else 0.024) and (not placed_foam or (is_cad_hull and auto_foam_l < 3.2 and (auto_aft_kg + auto_fwd_kg) < 2.8)):
+			var bg_target_m: float = 0.030 if is_cad_hull else 0.028
+			var bg_couple_kg: float = clampf((bg_target_m - bg_y) * dry_m / (real_lever_m if is_cad_hull else 0.20), 0.22 if is_cad_hull else 0.28, 1.35 if is_cad_hull else 0.78)
 			foam_needed_l = (bg_couple_kg * lead_eff) / foam_eff
 			auto_foam_z = -hz * 0.55 if p_deg < -0.3 else (hz * 0.55 if p_deg > 0.3 else 0.0)
 
 		if foam_needed_l > 0.015:
-			var try_l: float = clampf(auto_foam_l + foam_needed_l, 0.05, 3.6)
+			var max_auto_l: float = 6.0 if is_cad_hull else 3.6
+			var try_l: float = clampf(auto_foam_l + foam_needed_l, 0.05, max_auto_l)
 			var vol_each_m3: float = (try_l * 0.001) * 0.5
-			# Compact footprint so blocks fit cleanly beside thrusters/Ping360 and rest directly on top of deck foam
-			var fx_len: float = clampf(hx * 0.58, 0.048, 0.125)
-			var fz_len: float = clampf(hz * 0.56, 0.065, 0.130)
-			var fy_len: float = clampf(vol_each_m3 / maxf(0.0024, fx_len * fz_len), 0.022, 0.088)
-			var fsz := Vector3(fx_len, fy_len, fz_len)
-			var z_pref: float = auto_foam_z if absf(auto_foam_z) > 0.01 else (-hz * 0.72 if p_deg < -0.5 else (hz * 0.72 if p_deg > 0.5 else 0.0))
-			var pair_f: Array[Vector3] = _find_safe_foam_pair(hx, y_foam, hz, fsz, z_pref, keepout_zones)
-			if pair_f.is_empty():
-				fsz = Vector3(0.076, clampf(vol_each_m3 / (0.076 * 0.112), 0.024, 0.092), 0.112)
-				pair_f = _find_safe_foam_pair(hx, y_foam + 0.018, hz, fsz, z_pref, keepout_zones)
-			if pair_f.is_empty():
-				fsz = Vector3(0.062, clampf(vol_each_m3 / (0.062 * 0.096), 0.022, 0.092), 0.096)
-				pair_f = _find_safe_foam_pair(hx, y_foam + 0.030, hz, fsz, z_pref, keepout_zones)
+			var fsz := Vector3.ZERO
+			var pair_f: Array[Vector3] = []
+			if is_cad_hull:
+				# Flush CAD chassis deck rails / spine pods (ZERO mid-air levitation!)
+				var fx_len: float = clampf(hx * 0.76, 0.048, 0.145)
+				var fz_len: float = clampf(hz * 0.72, 0.065, 0.140)
+				var fy_len: float = clampf(vol_each_m3 / maxf(0.0024, fx_len * fz_len), 0.022, 0.085)
+				fsz = Vector3(fx_len, fy_len, fz_len)
+				var y_seat_ctr: float = y_foam - 0.002 + fy_len * 0.5
+				var z_pref_cad: float = auto_foam_z if absf(auto_foam_z) > 0.01 else (-hz * 0.65 if p_deg < -0.5 else (hz * 0.65 if p_deg > 0.5 else 0.0))
+				var rail_w: float = clampf(hx * 0.38, 0.044, 0.068)
+				var rail_l: float = clampf(hz * 1.45, 0.16, 0.30)
+				var rail_h: float = clampf(vol_each_m3 / maxf(0.003, rail_w * rail_l), 0.024, 0.088)
+				var rail_sz := Vector3(rail_w, rail_h, rail_l)
+				var rail_y: float = y_foam - 0.002 + rail_h * 0.5
+				var rl := Vector3(-(rail_w * 0.5 + 0.002), rail_y, 0.0)
+				var rr := Vector3(rail_w * 0.5 + 0.002, rail_y, 0.0)
+				if not is_box_violating_keepout(rl, rail_sz * 0.5, keepout_zones, true) and not is_box_violating_keepout(rr, rail_sz * 0.5, keepout_zones, true):
+					fsz = rail_sz
+					pair_f = [rl, rr]
+				if pair_f.is_empty():
+					pair_f = _find_safe_foam_pair(hx, y_seat_ctr, hz, fsz, z_pref_cad, keepout_zones, true)
+				if pair_f.is_empty():
+					fsz = Vector3(0.086, clampf(vol_each_m3 / (0.086 * 0.135), 0.024, 0.096), 0.135)
+					pair_f = _find_safe_foam_pair(hx, y_foam - 0.002 + fsz.y * 0.5, hz, fsz, z_pref_cad, keepout_zones, true)
+				if pair_f.is_empty():
+					fsz = Vector3(0.070, clampf(vol_each_m3 / (0.070 * 0.115), 0.022, 0.105), 0.115)
+					pair_f = _find_safe_foam_pair(hx, y_foam - 0.002 + fsz.y * 0.5, hz, fsz, z_pref_cad, keepout_zones, true)
+				if pair_f.is_empty():
+					fsz = Vector3(0.060, clampf(vol_each_m3 / (0.060 * 0.098), 0.022, 0.110), 0.098)
+					pair_f = _find_safe_foam_pair(hx, y_foam - 0.002 + fsz.y * 0.5, hz, fsz, z_pref_cad, keepout_zones, true)
+			else:
+				if not sampled_mounts:
+					mounts = ROVAssetLoader.foam_mounts(config)
+					sampled_mounts = true
+				var footprint := Vector2(clampf(hx * 0.58, 0.048, 0.125), clampf(hz * 0.56, 0.065, 0.130))
+				if config.platform_id() == "micro_observer":
+					footprint = Vector2(0.054, 0.076)
+				elif config.platform_id() == "bluerov2_heavy":
+					footprint = Vector2(0.122, 0.105)
+				var z_pref: float = auto_foam_z if absf(auto_foam_z) > 0.01 else (-hz * 0.72 if p_deg < -0.5 else (hz * 0.72 if p_deg > 0.5 else 0.0))
+				var center := Vector3.ZERO
+				var distance := INF
+				for scale_factor: float in [1.0, 0.85, 0.7]:
+					var dims := footprint * scale_factor
+					var height := clampf(vol_each_m3 / (dims.x * dims.y), 0.022, 0.125)
+					fsz = Vector3(dims.x, height, dims.y)
+					for trial in _foam_centers(mounts, fsz, keepout_zones):
+						if absf(trial.z - z_pref) < distance:
+							distance = absf(trial.z - z_pref)
+							center = trial
+					if is_finite(distance):
+						break
+				if is_finite(distance):
+					pair_f = [Vector3(-center.x, center.y, center.z), center]
 			if pair_f.size() == 2:
 				auto_foam_l = (fsz.x * fsz.y * fsz.z) * 2000.0 # exact REAL placed liters!
 				auto_foam_z = pair_f[0].z
 				for fi in range(config.foam_blocks.size() - 1, -1, -1):
 					if str(config.foam_blocks[fi].get("id", "")).begins_with("foam_auto_"):
 						config.foam_blocks.remove_at(fi)
-				config.foam_blocks.append(make_foam_block("foam_auto_l", "Oto Köpük Sol", pair_f[0], fsz, "syntactic_300m"))
-				config.foam_blocks.append(make_foam_block("foam_auto_r", "Oto Köpük Sağ", pair_f[1], fsz, "syntactic_300m"))
+				config.foam_blocks.append(make_foam_block("foam_auto_l", "Oto Köpük Sol", pair_f[0], fsz, foam_grade))
+				config.foam_blocks.append(make_foam_block("foam_auto_r", "Oto Köpük Sağ", pair_f[1], fsz, foam_grade))
 				placed_foam = true
 				actual_foam_cm3 = int(roundf(auto_foam_l * 1000.0))
 				sol = solve(config, rho)
 				err_b = float(sol["net_buoyancy_kgf"]) - target_buoyancy_kgf
 				p_deg = float(sol["static_pitch_deg"])
-			elif err_b < -0.04:
-				safe_volume_warning = "⚠ Güvenli köpük hacmi yetersiz — motor/sensör koridoruna çakışmadan sığmadı!"
+			elif not placed_foam:
+				safe_volume_warning = "Simetrik ve güvenli köpük montaj yüzeyi bulunamadı."
 				break
 
-		# Slide placed auto-foam along Z to dial exact 0.0° pitch while preserving Net & BG!
 		if placed_foam and absf(p_deg) > 0.45:
-			var l_idx: int = -1
-			var r_idx: int = -1
-			for fi in range(config.foam_blocks.size()):
-				var fid: String = str(config.foam_blocks[fi].get("id", ""))
-				if fid == "foam_auto_l": l_idx = fi
-				elif fid == "foam_auto_r": r_idx = fi
-			if l_idx >= 0 and r_idx >= 0:
-				var fp_l: Vector3 = _v3_from(config.foam_blocks[l_idx]["position"], Vector3.ZERO)
-				var fp_r: Vector3 = _v3_from(config.foam_blocks[r_idx]["position"], Vector3.ZERO)
-				var bsz_h: Vector3 = _v3_from(config.foam_blocks[l_idx]["base_size_m"], Vector3(0.08, 0.05, 0.10)) * 0.5
-				var best_z: float = fp_l.z
-				var best_p: float = absf(p_deg)
-				for k_step in range(25):
-					var tz: float = lerpf(-hz * 0.85, hz * 0.85, float(k_step) / 24.0)
-					var cand_l := Vector3(fp_l.x, fp_l.y, tz)
-					var cand_r := Vector3(fp_r.x, fp_r.y, tz)
-					if is_box_violating_keepout(cand_l, bsz_h, keepout_zones) or is_box_violating_keepout(cand_r, bsz_h, keepout_zones):
-						continue
-					config.foam_blocks[l_idx]["position"] = [cand_l.x, cand_l.y, cand_l.z]
-					config.foam_blocks[r_idx]["position"] = [cand_r.x, cand_r.y, cand_r.z]
-					var ts: Dictionary = solve(config, rho)
-					var ap: float = absf(float(ts["static_pitch_deg"]))
-					if ap < best_p:
-						best_p = ap
-						best_z = tz
-				config.foam_blocks[l_idx]["position"] = [fp_l.x, fp_l.y, best_z]
-				config.foam_blocks[r_idx]["position"] = [fp_r.x, fp_r.y, best_z]
-				sol = solve(config, rho)
-				err_b = float(sol["net_buoyancy_kgf"]) - target_buoyancy_kgf
-				p_deg = float(sol["static_pitch_deg"])
+			if is_cad_hull:
+				var l_idx: int = config.foam_blocks.size() - 2
+				var r_idx: int = config.foam_blocks.size() - 1
+				if l_idx >= 0 and str(config.foam_blocks[l_idx].get("id", "")) == "foam_auto_l":
+					var fp_l: Vector3 = _v3_from(config.foam_blocks[l_idx]["position"], Vector3.ZERO)
+					var fp_r: Vector3 = _v3_from(config.foam_blocks[r_idx]["position"], Vector3.ZERO)
+					var bsz_h: Vector3 = _v3_from(config.foam_blocks[l_idx]["base_size_m"], Vector3(0.08, 0.05, 0.10)) * 0.5
+					var dz_pair: float = (fp_r.z - fp_l.z) * 0.5
+					var best_cz: float = (fp_l.z + fp_r.z) * 0.5
+					var best_p: float = absf(p_deg)
+					for k_step in range(25):
+						var tcz: float = lerpf(-hz * 0.85, hz * 0.85, float(k_step) / 24.0)
+						var cand_l := Vector3(fp_l.x, fp_l.y, tcz - dz_pair)
+						var cand_r := Vector3(fp_r.x, fp_r.y, tcz + dz_pair)
+						if is_box_violating_keepout(cand_l, bsz_h, keepout_zones, true) or is_box_violating_keepout(cand_r, bsz_h, keepout_zones, true):
+							continue
+						config.foam_blocks[l_idx]["position"] = [cand_l.x, cand_l.y, cand_l.z]
+						config.foam_blocks[r_idx]["position"] = [cand_r.x, cand_r.y, cand_r.z]
+						var ap: float = absf(float(solve(config, rho)["static_pitch_deg"]))
+						if ap < best_p:
+							best_p = ap
+							best_cz = tcz
+					config.foam_blocks[l_idx]["position"] = [fp_l.x, fp_l.y, best_cz - dz_pair]
+					config.foam_blocks[r_idx]["position"] = [fp_r.x, fp_r.y, best_cz + dz_pair]
+			else:
+				_trim_foam_pitch(config, mounts, keepout_zones, rho)
+			sol = solve(config, rho)
+			err_b = float(sol["net_buoyancy_kgf"]) - target_buoyancy_kgf
+			p_deg = float(sol["static_pitch_deg"])
 
 		# Add / rebalance symmetric ballast pairs ONLY according to ACTUAL net buoyancy surplus!
 		if err_b > 0.02:
@@ -1351,43 +1716,59 @@ static func auto_balance_config(config: ROVConfig, target_buoyancy_kgf: float = 
 				config.ballast_weights.append(make_ballast_weight("w_auto_fc", "Oto Ön (%dg)" % int(roundf(auto_fwd_kg * 1000.0)), Vector3(0.0, p1.y, p1.z), auto_fwd_kg, "lead"))
 				placed_lead = true
 
-	# 4) Exact post-ballast Z-slide & pitch-couple convergence (keeps Net=+0.16, Roll=0.0, BG>=2.5cm, 0 violations)
-	if placed_foam:
+	# 4) Refine pitch at supported stations after the last ballast change.
+	sol = solve(config, rho)
+	if placed_foam and (is_cad_hull or absf(sol.static_pitch_deg) >= 0.55 or absf(sol.net_buoyancy_kgf - target_buoyancy_kgf) >= 0.035 or sol.bg_y_m < 0.022):
 		for _post in range(12):
-			var l_idx2: int = -1
-			var r_idx2: int = -1
-			for fi in range(config.foam_blocks.size()):
-				var fid2: String = str(config.foam_blocks[fi].get("id", ""))
-				if fid2 == "foam_auto_l": l_idx2 = fi
-				elif fid2 == "foam_auto_r": r_idx2 = fi
-			if l_idx2 < 0 or r_idx2 < 0:
-				break
-			var fp_l2: Vector3 = _v3_from(config.foam_blocks[l_idx2]["position"], Vector3.ZERO)
-			var fp_r2: Vector3 = _v3_from(config.foam_blocks[r_idx2]["position"], Vector3.ZERO)
-			var bsz2: Vector3 = _v3_from(config.foam_blocks[l_idx2]["base_size_m"], Vector3(0.08, 0.05, 0.11))
-			var bsz2_h: Vector3 = bsz2 * 0.5
-			var best_pos_y: float = fp_l2.y
-			var best_pos_z: float = fp_l2.z
-			var best_abs_p: float = 999.0
-			var deck_seat_y: float = y_foam + 0.020
-			var anchored_y: float = deck_seat_y + bsz2.y * 0.5
-			for yt2 in [anchored_y, anchored_y + 0.012, y_foam + 0.030, y_foam + 0.044]:
+			var left := config.foam_blocks[-2]
+			var right := config.foam_blocks[-1]
+			var bsz2 := _v3_from(right["base_size_m"], Vector3.ZERO)
+			var pos := _v3_from(right["position"], Vector3.ZERO)
+			var fp_l2 := _v3_from(left["position"], Vector3.ZERO)
+			var dz_pair2: float = (pos.z - fp_l2.z) * 0.5
+			var deck_seat_y: float = y_foam - 0.002
+			if is_cad_hull:
+				var bsz2_h: Vector3 = bsz2 * 0.5
+				var best_pos_y: float = fp_l2.y
+				var best_pos_z: float = (fp_l2.z + pos.z) * 0.5
+				var best_abs_p: float = 999.0
+				var anchored_y: float = deck_seat_y + bsz2.y * 0.5
 				for ks2 in range(41):
 					var tz2: float = lerpf(-hz * 0.90, hz * 0.90, float(ks2) / 40.0)
-					var cl2 := Vector3(fp_l2.x, yt2, tz2)
-					var cr2 := Vector3(fp_r2.x, yt2, tz2)
-					if is_box_violating_keepout(cl2, bsz2_h, keepout_zones) or is_box_violating_keepout(cr2, bsz2_h, keepout_zones):
+					var cl2 := Vector3(fp_l2.x, anchored_y, tz2 - dz_pair2)
+					var cr2 := Vector3(pos.x, anchored_y, tz2 + dz_pair2)
+					if is_box_violating_keepout(cl2, bsz2_h, keepout_zones, true) or is_box_violating_keepout(cr2, bsz2_h, keepout_zones, true):
 						continue
-					config.foam_blocks[l_idx2]["position"] = [cl2.x, cl2.y, cl2.z]
-					config.foam_blocks[r_idx2]["position"] = [cr2.x, cr2.y, cr2.z]
-					var ts2: Dictionary = solve(config, rho)
-					var ap2: float = absf(float(ts2["static_pitch_deg"]))
+					left["position"] = [cl2.x, cl2.y, cl2.z]
+					right["position"] = [cr2.x, cr2.y, cr2.z]
+					var ap2: float = absf(float(solve(config, rho)["static_pitch_deg"]))
 					if ap2 < best_abs_p:
 						best_abs_p = ap2
-						best_pos_y = yt2
+						best_pos_y = anchored_y
 						best_pos_z = tz2
-			config.foam_blocks[l_idx2]["position"] = [fp_l2.x, best_pos_y, best_pos_z]
-			config.foam_blocks[r_idx2]["position"] = [fp_r2.x, best_pos_y, best_pos_z]
+				if best_abs_p > 5.0 and absf(dz_pair2) < 0.01:
+					var cx_side: float = bsz2_h.x + 0.002
+					for ks3 in range(41):
+						var tz3: float = lerpf(-hz * 0.85, hz * 0.85, float(ks3) / 40.0)
+						var cl3 := Vector3(-cx_side, anchored_y, tz3)
+						var cr3 := Vector3(cx_side, anchored_y, tz3)
+						if not is_box_violating_keepout(cl3, bsz2_h, keepout_zones, true) and not is_box_violating_keepout(cr3, bsz2_h, keepout_zones, true):
+							left["position"] = [cl3.x, cl3.y, cl3.z]
+							right["position"] = [cr3.x, cr3.y, cr3.z]
+							var ap3s: float = absf(float(solve(config, rho)["static_pitch_deg"]))
+							if ap3s < best_abs_p:
+								best_abs_p = ap3s
+								best_pos_y = anchored_y
+								best_pos_z = tz3
+								fp_l2.x = cl3.x
+								pos.x = cr3.x
+				left["position"] = [fp_l2.x, best_pos_y, best_pos_z - dz_pair2]
+				right["position"] = [pos.x, best_pos_y, best_pos_z + dz_pair2]
+				fp_l2 = _v3_from(left["position"], Vector3.ZERO)
+				pos = _v3_from(right["position"], Vector3.ZERO)
+			else:
+				_trim_foam_pitch(config, mounts, keepout_zones, rho)
+				pos = _v3_from(right["position"], Vector3.ZERO)
 			sol = solve(config, rho)
 			var p2: float = float(sol["static_pitch_deg"])
 			var err2: float = float(sol["net_buoyancy_kgf"]) - target_buoyancy_kgf
@@ -1437,23 +1818,26 @@ static func auto_balance_config(config: ROVConfig, target_buoyancy_kgf: float = 
 			var e_mid: float = float(s_mid["net_buoyancy_kgf"]) - target_buoyancy_kgf
 			var target_d_l: float = (-e_mid) / foam_eff
 			var new_vol_each_m3: float = maxf(0.00012, (auto_foam_l + target_d_l) * 0.0005)
-			var new_fy: float = clampf(new_vol_each_m3 / maxf(0.0024, bsz2.x * bsz2.z), 0.020, 0.125)
-			var new_cy: float = deck_seat_y + new_fy * 0.5
+			var new_fy := clampf(new_vol_each_m3 / maxf(0.0024, bsz2.x * bsz2.z), 0.020, 0.125)
 			var cand_sz := Vector3(bsz2.x, new_fy, bsz2.z)
-			if not is_box_violating_keepout(Vector3(fp_l2.x, new_cy, best_pos_z), cand_sz * 0.5, keepout_zones) and not is_box_violating_keepout(Vector3(fp_r2.x, new_cy, best_pos_z), cand_sz * 0.5, keepout_zones):
-				bsz2.y = new_fy
-				best_pos_y = new_cy
-				config.foam_blocks[l_idx2]["position"] = [fp_l2.x, best_pos_y, best_pos_z]
-				config.foam_blocks[r_idx2]["position"] = [fp_r2.x, best_pos_y, best_pos_z]
-			elif not is_box_violating_keepout(Vector3(fp_l2.x, new_cy + 0.014, best_pos_z), cand_sz * 0.5, keepout_zones) and not is_box_violating_keepout(Vector3(fp_r2.x, new_cy + 0.014, best_pos_z), cand_sz * 0.5, keepout_zones):
-				bsz2.y = new_fy
-				best_pos_y = new_cy + 0.014
-				config.foam_blocks[l_idx2]["position"] = [fp_l2.x, best_pos_y, best_pos_z]
-				config.foam_blocks[r_idx2]["position"] = [fp_r2.x, best_pos_y, best_pos_z]
+			if is_cad_hull:
+				var new_cy: float = deck_seat_y + new_fy * 0.5
+				var mid_z: float = (fp_l2.z + pos.z) * 0.5
+				if not is_box_violating_keepout(Vector3(fp_l2.x, new_cy, mid_z - dz_pair2), cand_sz * 0.5, keepout_zones, true) and not is_box_violating_keepout(Vector3(pos.x, new_cy, mid_z + dz_pair2), cand_sz * 0.5, keepout_zones, true):
+					bsz2.y = new_fy
+					left["position"] = [fp_l2.x, new_cy, mid_z - dz_pair2]
+					right["position"] = [pos.x, new_cy, mid_z + dz_pair2]
+			else:
+				var nearest := INF
+				for candidate in _foam_centers(mounts, cand_sz, keepout_zones):
+					if absf(candidate.z - pos.z) < nearest:
+						nearest = absf(candidate.z - pos.z)
+						_seat_pair(left, right, candidate)
+						bsz2 = cand_sz
 			auto_foam_l = (bsz2.x * bsz2.y * bsz2.z) * 2000.0
 			actual_foam_cm3 = int(roundf(auto_foam_l * 1000.0))
-			config.foam_blocks[l_idx2]["base_size_m"] = [bsz2.x, bsz2.y, bsz2.z]
-			config.foam_blocks[r_idx2]["base_size_m"] = [bsz2.x, bsz2.y, bsz2.z]
+			left["base_size_m"] = [bsz2.x, bsz2.y, bsz2.z]
+			right["base_size_m"] = [bsz2.x, bsz2.y, bsz2.z]
 			# Fine-adjust net buoyancy via auto lead so net is exact
 			var s_chk: Dictionary = solve(config, rho)
 			var e_chk: float = float(s_chk["net_buoyancy_kgf"]) - target_buoyancy_kgf
@@ -1466,6 +1850,10 @@ static func auto_balance_config(config: ROVConfig, target_buoyancy_kgf: float = 
 					var dm_each: float = (e_chk / lead_eff) / float(adj_refs.size())
 					for bw_c in adj_refs:
 						bw_c["mass_kg"] = maxf(0.0, float(bw_c["mass_kg"]) + dm_each)
+					# Clean any zero-mass auto ballast weights immediately
+					for bi_clean in range(config.ballast_weights.size() - 1, -1, -1):
+						if str(config.ballast_weights[bi_clean].get("id", "")).begins_with("w_auto_") and float(config.ballast_weights[bi_clean].get("mass_kg", 0.0)) <= 0.001:
+							config.ballast_weights.remove_at(bi_clean)
 					auto_aft_kg = 0.0
 					auto_fwd_kg = 0.0
 					for bw_c in config.ballast_weights:
@@ -1475,7 +1863,47 @@ static func auto_balance_config(config: ROVConfig, target_buoyancy_kgf: float = 
 						elif bid_c.begins_with("w_auto_f"):
 							auto_fwd_kg += float(bw_c["mass_kg"])
 
+	# Purge any zero-mass (<= 0.001 kg) ghost ballast entries (preserving user_locked!)
+	for bi_g in range(config.ballast_weights.size() - 1, -1, -1):
+		var bw_g: Dictionary = config.ballast_weights[bi_g]
+		# Retain the original removable weight for the next equipment change.
+		if bool(bw_g.get("user_locked", false)) or bw_g.has("auto_base_mass_kg"):
+			continue
+		if float(bw_g.get("mass_kg", 0.0)) <= 0.001 or not bool(bw_g.get("enabled", true)):
+			config.ballast_weights.remove_at(bi_g)
+
 	sol = config.sync_assembly_hydrostatics(rho)
+	var final_net: float = float(sol["net_buoyancy_kgf"])
+	var final_pitch: float = float(sol["static_pitch_deg"])
+	var final_roll: float = float(sol["static_roll_deg"])
+	var final_bg_y: float = float(sol["bg_y_m"])
+
+	# AX-14: Honest convergence check — NEVER return ok=true when targets are missed!
+	var warnings: PackedStringArray = []
+	var violations := 0
+	for block in config.foam_blocks:
+		if str(block.get("id", "")).begins_with("foam_auto_"):
+			var center := _v3_from(block["position"], Vector3.ZERO)
+			var half := _v3_from(block["base_size_m"], Vector3.ZERO) * 0.5
+			if is_box_violating_keepout(center, half, keepout_zones, is_cad_hull):
+				violations += 1
+	if violations > 0:
+		warnings.append("Köpük donanım koruma alanına giriyor.")
+	if not safe_volume_warning.is_empty():
+		warnings.append(safe_volume_warning)
+	if absf(final_net - target_buoyancy_kgf) > 0.15:
+		var ceil_l: float = 5.95 if is_cad_hull else 3.55
+		if auto_foam_l >= ceil_l:
+			warnings.append("Köpük tavanı (%.1f L) aşıldı — net yüzdürme %.2f kgf (hedef %.2f)" % [6.0 if is_cad_hull else 3.6, final_net, target_buoyancy_kgf])
+		else:
+			warnings.append("Net yüzdürme hedefe oturmadı (%+.2f kgf, hedef %+.2f)" % [final_net, target_buoyancy_kgf])
+	if absf(final_pitch) > 5.0:
+		warnings.append("Statik pitch tolerans dışı (%+.1f° > ±5°)" % final_pitch)
+	if absf(final_roll) > 3.0:
+		warnings.append("X-simetrisi Roll açısını düzeltemedi (%+.1f° > ±3°)" % final_roll)
+
+	var combined_warning: String = " | ".join(warnings)
+	var solved_ok: bool = warnings.is_empty()
 	var added_g: int = int(roundf((auto_aft_kg + auto_fwd_kg) * 1000.0)) if placed_lead else 0
 	var parts_tr: PackedStringArray = []
 	if adjusted_existing_ballast:
@@ -1486,28 +1914,30 @@ static func auto_balance_config(config: ROVConfig, target_buoyancy_kgf: float = 
 		parts_tr.append("+%d g simetrik kurşun" % added_g)
 	if placed_foam and actual_foam_cm3 > 0:
 		parts_tr.append("+%d cm³ güvenli köpük" % actual_foam_cm3)
-	var act_txt: String = ", ".join(parts_tr) if not parts_tr.is_empty() else "Mevcut kurulum zaten dengeli"
-	var summary: String = "✔ Oto Dengeleme: %s → Net %+.2f kgf | Pitch %+.1f° | Roll %+.1f° | BG %.1f cm" % [
+	var act_txt: String = ", ".join(parts_tr) if not parts_tr.is_empty() else "Mevcut kurulum korundu"
+	var prefix_txt: String = "✔ Oto Dengeleme:" if solved_ok else "⚠ Oto Dengeleme (TAMAMLANAMADI):"
+	var summary: String = "%s %s → Net %+.2f kgf | Pitch %+.1f° | Roll %+.1f° | BG %.1f cm" % [
+		prefix_txt,
 		act_txt,
-		float(sol["net_buoyancy_kgf"]),
-		float(sol["static_pitch_deg"]),
-		float(sol["static_roll_deg"]),
-		float(sol["bg_y_m"]) * 100.0,
+		final_net,
+		final_pitch,
+		final_roll,
+		final_bg_y * 100.0,
 	]
-	if not safe_volume_warning.is_empty():
-		summary += " | " + safe_volume_warning
+	if not combined_warning.is_empty():
+		summary += " | " + combined_warning
 	return {
-		"ok": safe_volume_warning.is_empty(),
+		"ok": solved_ok,
 		"summary_tr": summary,
-		"warning_tr": safe_volume_warning,
+		"warning_tr": combined_warning,
 		"trimmed_design_foam": trimmed_foam,
 		"adjusted_ballast": adjusted_existing_ballast,
 		"used_auto_foam": placed_foam,
-		"keepout_violations": 0,
+		"keepout_violations": violations,
 		"added_ballast_g": added_g,
 		"added_foam_cm3": actual_foam_cm3 if placed_foam else 0,
-		"net_buoyancy_kgf": float(sol["net_buoyancy_kgf"]),
-		"static_pitch_deg": float(sol["static_pitch_deg"]),
-		"static_roll_deg": float(sol["static_roll_deg"]),
-		"bg_y_m": float(sol["bg_y_m"]),
+		"net_buoyancy_kgf": final_net,
+		"static_pitch_deg": final_pitch,
+		"static_roll_deg": final_roll,
+		"bg_y_m": final_bg_y,
 	}

@@ -90,6 +90,10 @@ func reset_all() -> void:
 		hs["floating"] = false
 		hs["recovered"] = false
 		hs["vel_y"] = 0.0
+		hs["blocked"] = false
+		hs["tow"] = false
+		var bag_col := hs["bag_collision"] as CollisionShape3D
+		bag_col.disabled = true
 		var body: Node3D = hs["node"] as Node3D
 		if is_instance_valid(body):
 			body.global_position = hs["spawn_pos"] as Vector3
@@ -133,7 +137,7 @@ func is_inside_dark_interior(world_pos: Vector3) -> bool:
 	return false
 
 
-func step_hazards(dt: float, rov: ROVVehicle) -> Dictionary:
+func step_hazards(dt: float, rov: ROVVehicle, integrate_salvage: bool = true) -> Dictionary:
 	_sim_time += dt
 	var warning_msg: String = ""
 
@@ -147,15 +151,14 @@ func step_hazards(dt: float, rov: ROVVehicle) -> Dictionary:
 		nnode.rotation.z = sin(_sim_time * 1.15 + phase) * 0.09
 		nnode.rotation.x = cos(_sim_time * 0.85 + phase) * 0.05
 		if rov != null:
-			var center: Vector3 = gn["center"] as Vector3
 			var half_ext: Vector3 = gn["half_ext"] as Vector3
-			var diff: Vector3 = (rov.global_position - center).abs()
-			if diff.x <= half_ext.x and diff.y <= half_ext.y and diff.z <= half_ext.z:
+			var local_p: Vector3 = nnode.to_local(rov.global_position) if nnode.is_inside_tree() else (nnode.transform.affine_inverse() * rov.global_position)
+			if absf(local_p.x) <= half_ext.x and absf(local_p.y) <= half_ext.y and absf(local_p.z) <= half_ext.z:
 				in_ghost_net_now = true
 
 	if in_ghost_net_now and rov != null:
 		active_net_exposure_sec += dt
-		warning_msg = "⚠ HAYALET BALIK AĞI! (%.1f/2.0 sn — Uzaklaş veya Ağ Kesici [T/F]!)" % minf(active_net_exposure_sec, 2.0)
+		warning_msg = "⚠ HAYALET BALIK AĞI! (%.1f/2.0 sn — Uzaklaş veya Atölyede Ağ Kesici takıp [F] ile kes!)" % minf(active_net_exposure_sec, 2.0)
 		if active_net_exposure_sec >= 2.0:
 			active_net_exposure_sec = 0.0
 			# Foul the first healthy thruster!
@@ -169,29 +172,12 @@ func step_hazards(dt: float, rov: ROVVehicle) -> Dictionary:
 	else:
 		active_net_exposure_sec = maxf(0.0, active_net_exposure_sec - dt * 1.5)
 
-	# 2) Animate buoyant Lift-Bag Salvage ascents (+22 kgf rockets heavy loads to surface!)
-	for hs in heavy_salvage:
-		if bool(hs["floating"]) and not bool(hs["recovered"]):
-			var body: Node3D = hs["node"] as Node3D
-			var mass_kg: float = float(hs["mass_kg"])
-			var net_buoy_n: float = (22.0 - mass_kg) * 9.81
-			var acc_y: float = clampf(net_buoy_n / maxf(4.0, mass_kg), 0.8, 3.6)
-			var vy: float = minf(2.6, float(hs["vel_y"]) + acc_y * dt)
-			hs["vel_y"] = vy
-			if is_instance_valid(body):
-				body.global_position.y += vy * dt
-				if body.global_position.y >= -0.45:
-					body.global_position.y = -0.45
-					hs["recovered"] = true
-					salvaged_heavy_count += 1
-					var bub: GPUParticles3D = hs["bubbles"] as GPUParticles3D
-					if is_instance_valid(bub):
-						bub.emitting = false
-			else:
-				var bag_ap2: AnimationPlayer = hs.get("bag_anim_player") as AnimationPlayer
-				if bag_ap2 != null and is_instance_valid(bag_ap2) and bag_ap2.has_animation("float_sway"):
-					if bag_ap2.current_animation != "float_sway" or not bag_ap2.is_playing():
-						bag_ap2.play("float_sway")
+	if integrate_salvage:
+		step_salvage(dt, rov)
+	for load_data in heavy_salvage:
+		if load_data["blocked"] and warning_msg.is_empty():
+			warning_msg = "Balon engelde! Yüke yaklaş, [F] ile açık alana çek."
+			break
 
 	# 3) Stop cleaning particles when not actively scrubbed
 	for bp in biofouled_patches:
@@ -208,6 +194,58 @@ func step_hazards(dt: float, rov: ROVVehicle) -> Dictionary:
 		"net_exposure_sec": active_net_exposure_sec,
 		"warning": warning_msg,
 	}
+
+
+func bag_has_room(hs: Dictionary) -> bool:
+	var body := hs["node"] as PhysicsBody3D
+	var envelope := hs["bag_collision"] as CollisionShape3D
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = envelope.shape
+	query.transform = envelope.global_transform
+	query.collision_mask = body.collision_mask
+	query.exclude = [body.get_rid()]
+	return body.get_world_3d().direct_space_state.intersect_shape(query, 1).is_empty()
+
+
+func step_salvage(dt: float, rov: ROVVehicle) -> void:
+	for hs in heavy_salvage:
+		if not hs["floating"] or hs["recovered"]:
+			continue
+		var body := hs["node"] as AnimatableBody3D
+		if not is_instance_valid(body):
+			continue
+		var envelope := hs["bag_collision"] as CollisionShape3D
+		envelope.disabled = false
+		if hs["tow"] and is_instance_valid(rov):
+			var toward := rov.global_position - body.global_position
+			toward.y = 0.0
+			var distance := toward.length()
+			if distance > 0.88 and distance < 2.25:
+				body.move_and_collide(toward.normalized() * minf(0.65 * dt, distance - 0.88), false, 0.002)
+		# At 120 Hz the first rise after a stop is smaller than the safety
+		# margin. Keep the blocked state until there is real clearance again.
+		if hs["blocked"]:
+			# Check the entire load, not just the round top of the bag at a deck edge.
+			var clearance := minf(1.6, -0.45 - body.global_position.y)
+			var above := body.move_and_collide(Vector3.UP * clearance, true, 0.002)
+			if above != null:
+				continue
+		var mass_kg := float(hs["mass_kg"])
+		var acceleration := (22.0 - mass_kg) * 9.81 / maxf(4.0, mass_kg)
+		var vy := minf(2.6, float(hs["vel_y"]) + acceleration * dt)
+		var rise := minf(vy * dt, maxf(0.0, -0.45 - body.global_position.y))
+		# Sweep both shapes in one motion, including the upper envelope of the inflated bag.
+		var collision := body.move_and_collide(Vector3.UP * rise, false, 0.002)
+		var blocked := collision != null and collision.get_normal().y < -0.01
+		hs["blocked"] = blocked
+		hs["vel_y"] = 0.0 if blocked else vy
+		if not blocked:
+			hs["tow"] = false
+		var bubbles := hs["bubbles"] as GPUParticles3D
+		if not blocked and body.global_position.y >= -0.451:
+			hs["recovered"] = true
+			salvaged_heavy_count += 1
+		bubbles.emitting = not blocked and not hs["recovered"]
 
 
 func cut_nearest_net(world_pos: Vector3, max_dist: float = 2.6) -> String:
@@ -234,7 +272,7 @@ func get_nearest_salvage(world_pos: Vector3, max_dist: float = 2.0) -> Dictionar
 	var best_d: float = max_dist
 	var best_hs: Dictionary = {}
 	for hs in heavy_salvage:
-		if bool(hs["recovered"]) or bool(hs["floating"]):
+		if bool(hs["recovered"]) or (bool(hs["floating"]) and not bool(hs["blocked"])):
 			continue
 		var body: Node3D = hs["node"] as Node3D
 		if not is_instance_valid(body):
@@ -411,7 +449,8 @@ func _build_heavy_salvage_items() -> void:
 		var m_kg: float = float(specs[i][2])
 		var sz: Vector3 = specs[i][3]
 
-		var body := StaticBody3D.new()
+		var body := AnimatableBody3D.new()
+		body.sync_to_physics = false
 		body.name = "HeavySalvage_%d" % i
 		body.position = pos
 
@@ -442,6 +481,10 @@ func _build_heavy_salvage_items() -> void:
 		bag_root.visible = false
 		var bag_glb: Node3D = ROVAssetLoader.build_inflated_lift_bag()
 		var bag_ap: AnimationPlayer = ROVAssetLoader.find_anim_player(bag_glb) if bag_glb != null else null
+		if bag_ap != null and bag_ap.has_animation("float_sway"):
+			var sway_init: Animation = bag_ap.get_animation("float_sway")
+			if sway_init != null:
+				sway_init.loop_mode = Animation.LOOP_LINEAR
 		bag_root.scale = Vector3.ONE if (bag_ap != null and bag_ap.has_animation("inflate")) else Vector3(0.25, 0.25, 0.25)
 		if bag_glb != null:
 			# ShackleAnchor is at (0,0,0) in acc_lift_bag_inflated.glb — attach directly at salvage top (sz.y * 0.5)
@@ -466,6 +509,17 @@ func _build_heavy_salvage_items() -> void:
 			strap.material_override = PBRMaterials.get_carbon_fiber()
 			bag_root.add_child(strap)
 		body.add_child(bag_root)
+
+		# Dome, shackle and sway clearance, measured in local metres from the load top.
+		var envelope := CollisionShape3D.new()
+		envelope.name = "InflatedBag"
+		var cap := CapsuleShape3D.new()
+		cap.radius = 0.31 if bag_glb != null else 0.58
+		cap.height = 0.93 if bag_glb != null else 1.85
+		envelope.shape = cap
+		envelope.position.y = sz.y * 0.5 + cap.height * 0.5
+		envelope.disabled = true
+		body.add_child(envelope)
 
 		var bub := GPUParticles3D.new()
 		bub.position = Vector3(0.0, sz.y * 0.5 + 0.2, 0.0)
@@ -493,6 +547,9 @@ func _build_heavy_salvage_items() -> void:
 			"label": lbl,
 			"node": body,
 			"bag_mesh": bag_root,
+			"bag_collision": envelope,
+			"blocked": false,
+			"tow": false,
 			"bag_anim_player": bag_ap,
 			"bubbles": bub,
 			"spawn_pos": pos,

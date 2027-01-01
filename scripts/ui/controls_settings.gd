@@ -22,8 +22,10 @@ var _axis_rows_box: VBoxContainer
 var _stick_viz: Control
 var _live_btns_lbl: Label
 var _preset_opt: OptionButton
+var _reset_confirm_dlg: ConfirmationDialog
 var _mode_btns: Dictionary = {}
 var _rp_guard_chk: CheckBox
+var _axis_label_refs: Dictionary = {} # axis_id -> {"dz": Label, "ex": Label}
 
 var _listening_action: String = ""
 var _listening_mode: String = "" # "key" or "joy"
@@ -37,9 +39,24 @@ func _ready() -> void:
 
 func setup(ic: Node) -> void:
 	_input_ctrl = ic
-	if _input_ctrl != null and not _input_ctrl.config_reloaded.is_connected(_refresh_all):
-		_input_ctrl.config_reloaded.connect(_refresh_all)
+	if _input_ctrl != null:
+		if not _input_ctrl.config_reloaded.is_connected(_refresh_all):
+			_input_ctrl.config_reloaded.connect(_refresh_all)
+		if _input_ctrl.has_signal("axis_param_changed") and not _input_ctrl.axis_param_changed.is_connected(_on_axis_param_changed):
+			_input_ctrl.axis_param_changed.connect(_on_axis_param_changed)
 	_refresh_all()
+
+
+func _on_axis_param_changed(axis_name: String, dz: float, expo: float) -> void:
+	if not _axis_label_refs.has(axis_name):
+		return
+	var refs: Dictionary = _axis_label_refs[axis_name] as Dictionary
+	var dz_l: Label = refs.get("dz") as Label
+	var ex_l: Label = refs.get("ex") as Label
+	if is_instance_valid(dz_l):
+		dz_l.text = "Ölü Bölge %.2f" % dz
+	if is_instance_valid(ex_l):
+		ex_l.text = "Expo %.2f" % expo
 
 
 func open_overlay() -> void:
@@ -145,7 +162,8 @@ func _build_ui() -> void:
 	frame.set_anchors_preset(Control.PRESET_FULL_RECT)
 	frame.offset_left = 72.0; frame.offset_right = -72.0
 	frame.offset_top = 48.0; frame.offset_bottom = -48.0
-	frame.add_theme_stylebox_override("panel", CockpitTheme.make_panel_style(CockpitTheme.BG_OBSIDIAN, CockpitTheme.BORDER_SUBTLE, 1, 8, 12))
+	frame.add_theme_stylebox_override("panel", CockpitTheme.make_panel_style(CockpitTheme.BG_OBSIDIAN, CockpitTheme.OCEAN_BORDER, 1, 8, 12))
+	CockpitTheme.attach_corner_frame(frame, Color(0.34, 0.84, 0.97, 0.72), 12.0, 1.7)
 	_root.add_child(frame)
 
 	var vbox := VBoxContainer.new()
@@ -159,7 +177,7 @@ func _build_ui() -> void:
 
 	var accent := ColorRect.new()
 	accent.custom_minimum_size = Vector2(5, 28)
-	accent.color = CockpitTheme.RED_BRIGHT
+	accent.color = CockpitTheme.OCEAN_CYAN
 	hdr.add_child(accent)
 
 	var title := Label.new()
@@ -191,16 +209,30 @@ func _build_ui() -> void:
 	_preset_opt.add_item("PlayStation (DS4/5)", InputCtrlRef.ControllerPreset.PLAYSTATION)
 	_preset_opt.item_selected.connect(func(idx: int):
 		if _input_ctrl != null:
-			_input_ctrl.apply_controller_preset(_preset_opt.get_item_id(idx))
+			_input_ctrl.apply_controller_preset(_preset_opt.get_item_id(idx), false)
 	)
 	hdr.add_child(_preset_opt)
 
 	var btn_reset := Button.new()
-	btn_reset.text = "↺ Varsayılana Sıfırla"
+	btn_reset.text = "↺ Varsayılanlara Sıfırla"
 	btn_reset.pressed.connect(func():
-		if _input_ctrl != null: _input_ctrl.reset_to_defaults(InputCtrlRef.JoyProfile.ARDUSUB_STANDARD)
+		if _reset_confirm_dlg != null:
+			_reset_confirm_dlg.popup_centered()
 	)
 	hdr.add_child(btn_reset)
+
+	_reset_confirm_dlg = ConfirmationDialog.new()
+	_reset_confirm_dlg.title = "Kontrolleri Sıfırla"
+	_reset_confirm_dlg.dialog_text = "Tüm özel klavye ve gamepad tuş atamaları varsayılanlara sıfırlansın mı?"
+	_reset_confirm_dlg.ok_button_text = "Sıfırla"
+	_reset_confirm_dlg.cancel_button_text = "İptal"
+	_reset_confirm_dlg.confirmed.connect(func():
+		if _input_ctrl != null:
+			var keep_preset: int = int(_input_ctrl.controller_preset)
+			_input_ctrl.reset_to_defaults(int(_input_ctrl.joy_profile))
+			_input_ctrl.apply_controller_preset(keep_preset, true)
+	)
+	_root.add_child(_reset_confirm_dlg)
 
 	var btn_close := Button.new()
 	btn_close.text = "✖ KAPAT"
@@ -217,12 +249,12 @@ func _build_ui() -> void:
 	# Rebind active banner
 	_listen_banner = PanelContainer.new()
 	_listen_banner.visible = false
-	_listen_banner.add_theme_stylebox_override("panel", CockpitTheme.make_panel_style(Color(0.36, 0.20, 0.22, 0.96), CockpitTheme.RED_BRIGHT, 2, 6, 8))
+	_listen_banner.add_theme_stylebox_override("panel", CockpitTheme.make_panel_style(Color(0.24, 0.17, 0.06, 0.96), CockpitTheme.OCEAN_GOLD_BRIGHT, 2, 6, 8))
 	vbox.add_child(_listen_banner)
 	_listen_lbl = Label.new()
 	_listen_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_listen_lbl.add_theme_font_size_override("font_size", 13)
-	_listen_lbl.add_theme_color_override("font_color", CockpitTheme.RED_BRIGHT)
+	_listen_lbl.add_theme_color_override("font_color", CockpitTheme.OCEAN_GOLD_BRIGHT)
 	_listen_banner.add_child(_listen_lbl)
 
 	# 2 Sub-Tabs: Keyboard & Joystick/Gamepad
@@ -345,7 +377,8 @@ func _refresh_all() -> void:
 		row.add_child(btn)
 		_key_rows_box.add_child(row)
 
-	# 2) Axis calibration rows (Surge, Sway, Heave, Yaw)
+	# 2) Axis calibration rows (Surge, Sway, Heave, Yaw, Pitch, Roll)
+	_axis_label_refs.clear()
 	for c in _axis_rows_box.get_children():
 		c.queue_free()
 	var ax_labels := {
@@ -374,7 +407,7 @@ func _refresh_all() -> void:
 		inv_chk.text = "Ters Çevir"
 		inv_chk.button_pressed = bool(acfg["invert"])
 		var ax_cap: String = ax_id
-		inv_chk.toggled.connect(func(b: bool): _input_ctrl.set_axis_param(ax_cap, "invert", b))
+		inv_chk.toggled.connect(func(b: bool): _input_ctrl.set_axis_param(ax_cap, "invert", b, true))
 		top_r.add_child(inv_chk)
 		box.add_child(top_r)
 
@@ -390,8 +423,11 @@ func _refresh_all() -> void:
 		dz_s.value = float(acfg["deadzone"])
 		dz_s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		dz_s.value_changed.connect(func(v: float):
-			dz_l.text = "Ölü Bölge %.2f" % v
-			_input_ctrl.set_axis_param(ax_cap, "deadzone", v)
+			_input_ctrl.set_axis_param(ax_cap, "deadzone", v, false)
+		)
+		dz_s.drag_ended.connect(func(_changed: bool):
+			if _input_ctrl != null:
+				_input_ctrl.save_config()
 		)
 		sl_r.add_child(dz_s)
 
@@ -405,10 +441,14 @@ func _refresh_all() -> void:
 		ex_s.value = float(acfg["expo"])
 		ex_s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		ex_s.value_changed.connect(func(v: float):
-			ex_l.text = "Expo %.2f" % v
-			_input_ctrl.set_axis_param(ax_cap, "expo", v)
+			_input_ctrl.set_axis_param(ax_cap, "expo", v, false)
+		)
+		ex_s.drag_ended.connect(func(_changed: bool):
+			if _input_ctrl != null:
+				_input_ctrl.save_config()
 		)
 		sl_r.add_child(ex_s)
+		_axis_label_refs[ax_cap] = {"dz": dz_l, "ex": ex_l}
 		box.add_child(sl_r)
 		_axis_rows_box.add_child(box)
 

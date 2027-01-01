@@ -18,11 +18,15 @@ const CAM_PRESET_ORDER: Array[Array] = [
 ]
 
 const VARIANT_OPTIONS: Array[Array] = [
-	["bluerov2_std", "KOBRA-6 (6x T200)"],
-	["bluerov2_heavy", "ANAKONDA-8 (8x T200)"],
-	["torpedo_hybrid", "ENGIN-X (Torpido 6x)"],
-	["goliath_catamaran", "GOLYAT-8 (Katamaran 8x)"],
-	["micro_observer", "MANTİS-4 (Mikro 4x)"],
+	["bluerov2_std", "KOBRA-6 (6× MITRAS)"],
+	["bluerov2_heavy", "ANAKONDA-8 (8× MITRAS)"],
+	["torpedo_hybrid", "ENGİN-X (6× MITRAS)"],
+	["goliath_catamaran", "GOLYAT-8 (8× UTRAS)"],
+	["micro_observer", "MANTİS-4 (4× M100)"],
+	["piko4", "PİKO-4 Kafes (4× M100)"],
+	["marti6", "MARTI-6 Kıyı (6× MITRAS)"],
+	["akin6", "AKIN-6 Sprint (4× UTRAS + 2× MITRAS)"],
+	["atlas8", "ATLAS-8 Derin Su (8× UTRAS)"],
 ]
 
 const FRONT_TOOL_OPTIONS: Array[Array] = [
@@ -58,16 +62,54 @@ var _orbit_pitch: float = 0.0
 var _orbit_dist: float = 4.5
 var _manual_orbit: bool = false
 
+var console := preload("res://scripts/ui/hangar_console.gd").new()
 var _ui_layer: CanvasLayer = null
 var _status_lbl: Label = null
 var _repair_btn: Button = null
 var _tank_btn: Button = null
 var _hydro_lbl: Label = null
+const ENCLOSURE_OPTIONS: Array[Array] = [
+	["acrylic_3in", "3\" Akrilik Tüp (100 m)"],
+	["acrylic_4in", "4\" Akrilik Tüp (100 m)"],
+	["aluminum_4in", "4\" Alüminyum 6061 (300 m)"],
+	["atlas_400", "ATLAS Derin Su (400 m)"],
+]
+
+const TETHER_MODE_OPTIONS: Array[Array] = [
+	["realistic", "Gerçekçi"],
+	["simplified", "Basitleştirilmiş"],
+	["off", "Kablosuz (AUV Modu)"],
+]
+
+const TETHER_LEN_PRESETS: Array[Array] = [
+	["auto", "Otomatik (Bölge Varsayılanı)"],
+	["30", "30 m (Kısa — Yakın Çapa)"],
+	["50", "50 m (Standart)"],
+	["100", "100 m (Orta Menzil)"],
+	["150", "150 m (Uzun Menzil)"],
+	["250", "250 m (Derin Operasyon)"],
+	["custom", "Özel Kablo Boyu (m)..."],
+]
+
+const USVConfigScript := preload("res://scripts/core/usv_config.gd")
+const DegzKemiModelScript := preload("res://scripts/models/degz_kemi_model.gd")
+const BlueBoatModelScript := preload("res://scripts/models/blueboat_model.gd")
+const WeatherTimeSystemScript := preload("res://scripts/world/weather_time_system.gd")
+
 var _variant_opt: OptionButton = null
+var _enclosure_opt: OptionButton = null
+var _depth_warn_lbl: Label = null
 var _kit_opt: OptionButton = null
 var _tool_opt: OptionButton = null
 var _site_opt: OptionButton = null
 var _env_opt: OptionButton = null
+var _batt_info_lbl: Label = null
+var _batt_drain_opt: OptionButton = null
+var _tether_mode_opt: OptionButton = null
+var _tether_type_opt: OptionButton = null
+var _tether_len_box: VBoxContainer = null
+var _chk_tutorials: CheckBox = null
+var _chk_markers: CheckBox = null
 var _chk_sonar: CheckBox = null
 var _chk_dvl: CheckBox = null
 var _chk_alt: CheckBox = null
@@ -83,8 +125,37 @@ var _saved_site_water_density: float = 1025.0
 var _controls_overlay: ControlsSettingsOverlay = null
 var _dyno_overlay: DynoLabOverlay = null
 
+# USV Surface Vessel Controls & Live 3D Turntable Preview
+var _usv_site_btn: Button = null
+var _usv_note_lbl: Label = null
+var _usv_variant_opt: OptionButton = null
+var _usv_livery_opt: OptionButton = null
+var _usv_bow_cam_chk: CheckBox = null
+var _usv_carry_rov_chk: CheckBox = null
+var _usv_dvl_chk: CheckBox = null
+var _usv_sonar_chk: CheckBox = null
+var _usv_weather_opt: OptionButton = null
+var _usv_time_opt: OptionButton = null
+var _usv_support_opt: OptionButton = null
+var _usv_spec_lbl: Label = null
+var _tether_len_preset_opt: OptionButton = null
+var _tether_len_custom_spin: SpinBox = null
+var _usv_cable_preset_opt: OptionButton = null
+var _usv_cable_custom_spin: SpinBox = null
+var _suppress_usv_sync: bool = false
+
+var _usv_preview_root: Node3D = null
+var _usv_preview_model: Node3D = null
+var _usv_preview_cradle_anchor: Node3D = null
+var _usv_preview_cfg = null
+var _usv_preview_variant_id: String = ""
+var _usv_preview_sig: String = ""
+var _usv_preview_active: bool = false
+var _usv_preview_aabb_size: Vector3 = Vector3(0.45, 0.57, 1.15)
+
 
 func _ready() -> void:
+	_silence_underwater_audio()
 	var gs: Node = get_node_or_null("/root/GameSession")
 	if gs != null:
 		_active_cfg = (gs.call("ensure_config") as ROVConfig).duplicate_config()
@@ -95,12 +166,30 @@ func _ready() -> void:
 	_load_atolye_glb()
 	_setup_camera()
 	_spawn_rov()
+	_spawn_usv_preview_root()
 	_refresh_rack_accessories()
 	_build_ui()
 	_apply_cam_anchor("CamAnchor_Overview", true)
 	_sync_ui_from_config()
 	_sync_damage_banner()
+	console.finish()
 	_start_mavlink_if_needed()
+
+
+func _silence_underwater_audio() -> void:
+	var aud: Node = get_node_or_null("/root/ROVAudio")
+	if aud != null and aud.has_method("silence_underwater_loops"):
+		aud.call("silence_underwater_loops")
+	var tree: SceneTree = get_tree()
+	if tree != null:
+		for n in tree.get_nodes_in_group("rov_audio"):
+			if n != aud and n != null and n.has_method("silence_underwater_loops"):
+				n.call("silence_underwater_loops")
+
+
+func _reset_orbit_cursor() -> void:
+	_orbit_active = false
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
 func _setup_environment() -> void:
@@ -267,7 +356,8 @@ func _place_rov_on_bench() -> void:
 	in_test_tank = false
 	if was_in_tank and _active_cfg != null:
 		_active_cfg.water_density = _saved_site_water_density
-		_active_cfg.sync_assembly_hydrostatics(_active_cfg.water_density)
+		if not _active_cfg.manual_hydrostatic_override:
+			_active_cfg.sync_assembly_hydrostatics(_active_cfg.water_density)
 	if rov == null:
 		return
 	rov.config.water_density = _active_cfg.water_density if _active_cfg != null else _saved_site_water_density
@@ -284,7 +374,7 @@ func _place_rov_on_bench() -> void:
 	rov.linear_velocity = Vector3.ZERO
 	rov.angular_velocity = Vector3.ZERO
 	if _tank_btn != null:
-		_tank_btn.text = "💧 Havuz Denge Testine Al"
+		_tank_btn.text = "Havuzda test et"
 	if was_in_tank:
 		_sync_ui_from_config()
 
@@ -309,7 +399,7 @@ func _place_rov_in_tank() -> void:
 	rov.freeze = false
 	rov.physics_active = true
 	if _tank_btn != null:
-		_tank_btn.text = "🔧 Tezgaha Geri Al"
+		_tank_btn.text = "Tezgâha dön"
 	_sync_ui_from_config()
 	_apply_cam_anchor("CamAnchor_TestTank")
 
@@ -317,9 +407,253 @@ func _place_rov_in_tank() -> void:
 func toggle_test_tank() -> void:
 	if in_test_tank:
 		_place_rov_on_bench()
-		_apply_cam_anchor("CamAnchor_Overview")
+		console.focus_vehicle()
 	else:
+		if _usv_preview_active:
+			console.show_page(0)
 		_place_rov_in_tank()
+
+
+func _select_ws_tab(tab_key: String) -> void:
+	var tab_map := {
+		"hull": 0, "thrusters": 0, "enclosure": 0,
+		"tool": 1, "sensors": 1,
+		"tether": 2,
+		"site": 3,
+		"settings": 4,
+		"mount": 5, "layout": 5,
+		"usv": 6,
+	}
+	console.show_page(int(tab_map.get(tab_key, 0)))
+
+
+func _spawn_usv_preview_root() -> void:
+	if _usv_preview_root != null and is_instance_valid(_usv_preview_root):
+		return
+	_usv_preview_root = Node3D.new()
+	_usv_preview_root.name = "WorkshopUSVPreview"
+	_usv_preview_root.visible = false
+	_usv_preview_root.position = Vector3(mount_origin_pos.x, mount_origin_pos.y + 0.17, mount_origin_pos.z)
+	_usv_preview_root.rotation_degrees = Vector3(0.0, 75.0, 0.0)
+	add_child(_usv_preview_root)
+
+
+func is_usv_preview_active() -> bool:
+	return _usv_preview_active and _usv_preview_root != null and is_instance_valid(_usv_preview_root) and _usv_preview_root.visible
+
+
+func get_usv_preview_variant_id() -> String:
+	return _usv_preview_variant_id
+
+
+func get_usv_preview_node() -> Node3D:
+	return _usv_preview_root
+
+
+func _build_usv_preview_config_from_session() -> Dictionary:
+	var gs: Node = get_node_or_null("/root/GameSession")
+	var vid: String = str(gs.get("selected_usv_variant")) if (gs != null and gs.get("selected_usv_variant") != null) else "kemi_utras"
+	var lid: String = str(gs.get("selected_usv_livery")) if (gs != null and gs.get("selected_usv_livery") != null) else "degz_orange"
+	var bow_cam: bool = bool(gs.get("selected_usv_bow_cam")) if (gs != null and gs.get("selected_usv_bow_cam") != null) else true
+	var carry_rov: bool = bool(gs.get("usv_carry_rov")) if (gs != null and gs.get("usv_carry_rov") != null) else true
+	var has_dvl: bool = bool(gs.get("usv_has_dvl")) if (gs != null and gs.get("usv_has_dvl") != null) else true
+	var has_sonar: bool = bool(gs.get("usv_has_sonar")) if (gs != null and gs.get("usv_has_sonar") != null) else true
+	var ucfg = USVConfigScript.create_by_variant(vid)
+	ucfg.livery_id = lid
+	ucfg.has_bow_camera = bow_cam
+	ucfg.carry_rov_enabled = carry_rov
+	ucfg.has_dvl = has_dvl
+	ucfg.has_sonar = has_sonar
+	var sig: String = "%s|%s|%d|%d|%d|%d" % [
+		ucfg.variant_id, ucfg.livery_id,
+		1 if bow_cam else 0, 1 if carry_rov else 0,
+		1 if has_dvl else 0, 1 if has_sonar else 0,
+	]
+	return {"cfg": ucfg, "sig": sig, "carry_rov": carry_rov}
+
+
+func _rebuild_usv_preview() -> void:
+	_spawn_usv_preview_root()
+	if _usv_preview_root == null or not is_instance_valid(_usv_preview_root):
+		return
+	var info: Dictionary = _build_usv_preview_config_from_session()
+	var ucfg = info["cfg"]
+	_usv_preview_cfg = ucfg
+	_usv_preview_variant_id = str(ucfg.variant_id)
+	_usv_preview_sig = str(info["sig"])
+
+	for ch in _usv_preview_root.get_children():
+		_usv_preview_root.remove_child(ch)
+		ch.queue_free()
+	_usv_preview_model = null
+	_usv_preview_cradle_anchor = null
+
+	var built: Dictionary
+	if str(ucfg.hull_type) == "catamaran" or str(ucfg.variant_id) == "blueboat":
+		built = BlueBoatModelScript.build_vessel(ucfg)
+	else:
+		built = DegzKemiModelScript.build_vessel(ucfg)
+
+	_usv_preview_model = built.get("root") as Node3D
+	_usv_preview_cradle_anchor = built.get("cradle_anchor") as Node3D
+
+	for cam_k in ["mast_cam", "bow_cam", "winch_cam"]:
+		var pc := built.get(cam_k) as Camera3D
+		if pc != null:
+			pc.current = false
+	for ll in (built.get("led_lights", []) as Array):
+		if ll is Light3D:
+			(ll as Light3D).visible = false
+
+	if _usv_preview_model != null:
+		_usv_preview_root.add_child(_usv_preview_model)
+		var aabb: AABB = _compute_node_local_aabb(_usv_preview_model)
+		var min_y: float = clampf(aabb.position.y, -0.34, -0.09) if aabb.size.length_squared() > 1e-6 else -0.17
+		_usv_preview_aabb_size = aabb.size if aabb.size.length_squared() > 1e-6 else Vector3(float(ucfg.beam_m), float(ucfg.height_m), float(ucfg.length_m))
+		_usv_preview_root.global_position = Vector3(mount_origin_pos.x, mount_origin_pos.y - min_y + 0.015, mount_origin_pos.z)
+		_usv_preview_root.rotation_degrees = Vector3(0.0, 75.0, 0.0)
+		_add_usv_preview_stand_chocks(_usv_preview_root, ucfg, min_y - 0.015)
+
+	if _usv_preview_active:
+		_usv_preview_root.visible = true
+		_sync_rov_to_usv_preview()
+
+
+func _add_usv_preview_stand_chocks(parent_n: Node3D, ucfg, bench_local_y: float) -> void:
+	var chock_mat := PBRMaterials.get_carbon_fiber(Color(0.08, 0.09, 0.11), 6.0)
+	var is_cat: bool = (str(ucfg.hull_type) == "catamaran" or str(ucfg.variant_id) == "blueboat")
+	var w: float = (float(ucfg.beam_m) * 0.92) if is_cat else 0.34
+	var chock_h: float = maxf(0.032, (-0.11 - bench_local_y))
+	for z_off in [-0.26, 0.26]:
+		var mi := MeshInstance3D.new()
+		mi.name = "WorkshopBoatStand"
+		var bm := BoxMesh.new()
+		bm.size = Vector3(w, chock_h, 0.045)
+		mi.mesh = bm
+		mi.position = Vector3(0.0, bench_local_y + chock_h * 0.5, z_off)
+		mi.material_override = chock_mat
+		parent_n.add_child(mi)
+
+
+func _sync_rov_to_usv_preview() -> void:
+	if rov == null or not is_instance_valid(rov) or not _usv_preview_active:
+		return
+	var gs: Node = get_node_or_null("/root/GameSession")
+	var carry_rov: bool = bool(gs.get("usv_carry_rov")) if (gs != null and gs.get("usv_carry_rov") != null) else true
+	rov.physics_active = false
+	rov.freeze = true
+	rov.linear_velocity = Vector3.ZERO
+	rov.angular_velocity = Vector3.ZERO
+	if carry_rov and _usv_preview_cradle_anchor != null and is_instance_valid(_usv_preview_cradle_anchor) and _usv_preview_model != null and is_instance_valid(_usv_preview_model) and _usv_preview_root != null:
+		var rov_bottom_y: float = -0.14
+		if rov._collision_shape != null and rov._collision_shape.shape is BoxShape3D:
+			rov_bottom_y = rov._collision_shape.position.y - ((rov._collision_shape.shape as BoxShape3D).size.y * 0.5)
+		var lift_y: float = clampf((-rov_bottom_y) - 0.025, 0.04, 0.18)
+		var cradle_xf: Transform3D = _usv_preview_root.transform * _usv_preview_model.transform * _usv_preview_cradle_anchor.transform
+		rov.global_transform = cradle_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, lift_y, 0.0))
+		rov.scale = Vector3.ONE
+		rov.visible = true
+	else:
+		rov.visible = false
+
+
+func _set_usv_preview_active(active: bool) -> void:
+	if active:
+		if in_test_tank:
+			_place_rov_on_bench()
+		_usv_preview_active = true
+		_rebuild_usv_preview()
+		if _usv_preview_root != null and is_instance_valid(_usv_preview_root):
+			_usv_preview_root.visible = true
+		_sync_rov_to_usv_preview()
+		# Pull workshop camera back slightly so the 1.5–1.7 m USV + docked ROV sit cleanly centered between panels.
+		var center_usv: Vector3 = Vector3(mount_origin_pos.x, mount_origin_pos.y + 0.34, mount_origin_pos.z)
+		_cam_look_target = center_usv
+		_cam_target_pos = center_usv + Vector3(1.55, 0.96, 1.95)
+		_cam_target_fov = 48.0
+		_manual_orbit = false
+		var dv_u: Vector3 = _cam_target_pos - _cam_look_target
+		_orbit_dist = maxf(1.2, dv_u.length())
+		_orbit_yaw = atan2(dv_u.x, dv_u.z)
+		_orbit_pitch = asin(clampf(dv_u.y / _orbit_dist, -0.95, 0.95))
+	else:
+		_usv_preview_active = false
+		if _usv_preview_root != null and is_instance_valid(_usv_preview_root):
+			_usv_preview_root.visible = false
+		if rov != null and is_instance_valid(rov):
+			if rov.get_parent() != self:
+				if rov.get_parent() != null:
+					rov.get_parent().remove_child(rov)
+				add_child(rov)
+			rov.scale = Vector3.ONE
+			rov.visible = true
+			if not in_test_tank:
+				_place_rov_on_bench()
+		if not in_test_tank and _cam_anchors.has(_active_cam_key):
+			_apply_cam_anchor(_active_cam_key, false)
+
+
+static func _safe_mesh_aabb(m: Mesh) -> AABB:
+	if m == null:
+		return AABB()
+	if m is BoxMesh:
+		var s: Vector3 = (m as BoxMesh).size
+		return AABB(-s * 0.5, s)
+	if m is CylinderMesh:
+		var cm := m as CylinderMesh
+		var r: float = maxf(cm.top_radius, cm.bottom_radius)
+		var h: float = cm.height
+		return AABB(Vector3(-r, -h * 0.5, -r), Vector3(r * 2.0, h, r * 2.0))
+	if m is SphereMesh:
+		var sm := m as SphereMesh
+		var r: float = sm.radius
+		var hh: float = sm.height * 0.5
+		return AABB(Vector3(-r, -hh, -r), Vector3(r * 2.0, hh, r * 2.0))
+	if m is ArrayMesh and (m as ArrayMesh).get_surface_count() > 0:
+		return m.get_aabb()
+	return AABB()
+
+
+static func _transform_aabb(xf: Transform3D, aabb: AABB) -> AABB:
+	var p: Vector3 = aabb.position
+	var s: Vector3 = aabb.size
+	var corners: Array[Vector3] = [
+		xf * Vector3(p.x, p.y, p.z),
+		xf * Vector3(p.x + s.x, p.y, p.z),
+		xf * Vector3(p.x, p.y + s.y, p.z),
+		xf * Vector3(p.x, p.y, p.z + s.z),
+		xf * Vector3(p.x + s.x, p.y + s.y, p.z),
+		xf * Vector3(p.x + s.x, p.y, p.z + s.z),
+		xf * Vector3(p.x, p.y + s.y, p.z + s.z),
+		xf * Vector3(p.x + s.x, p.y + s.y, p.z + s.z),
+	]
+	var out := AABB(corners[0], Vector3.ZERO)
+	for i in range(1, corners.size()):
+		out = out.expand(corners[i])
+	return out
+
+
+func _compute_node_local_aabb(node: Node3D, rel_xf: Transform3D = Transform3D.IDENTITY) -> AABB:
+	var has_any: bool = false
+	var merged := AABB()
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.mesh != null and mi.visible:
+			var sb: AABB = _safe_mesh_aabb(mi.mesh)
+			if sb.size.length_squared() > 1e-8:
+				merged = _transform_aabb(rel_xf, sb)
+				has_any = true
+	for ch in node.get_children():
+		if ch is Node3D and (ch as Node3D).visible:
+			var cn := ch as Node3D
+			var child_b: AABB = _compute_node_local_aabb(cn, rel_xf * cn.transform)
+			if child_b.size.length_squared() > 1e-8:
+				if not has_any:
+					merged = child_b
+					has_any = true
+				else:
+					merged = merged.merge(child_b)
+	return merged
 
 
 func _refresh_rack_accessories() -> void:
@@ -376,7 +710,7 @@ func _apply_cam_anchor(anchor_key: String, instant: bool = false) -> void:
 	for k in _cam_btns.keys():
 		var b: Button = _cam_btns[k] as Button
 		if b != null:
-			CockpitTheme.style_action_button(b, "slate" if str(k) == _active_cam_key else "dark")
+			b.set_pressed_no_signal(str(k) == _active_cam_key)
 
 
 func get_cam_anchor_keys() -> PackedStringArray:
@@ -483,14 +817,28 @@ func _resolve_workshop_cam_pos(look_target: Vector3, desired_pos: Vector3) -> Di
 	safe_p.y = clampf(safe_p.y, 0.24, 4.88)
 	safe_p.z = clampf(safe_p.z, -4.55, 4.55)
 
-	# Pass 3: Keep camera outside ROV hull sphere from ANY orbit angle (even offset Overview pivot)
-	if rov != null and is_instance_valid(rov):
+	# Pass 3: Keep camera outside active vehicle hull sphere from ANY orbit angle
+	if _usv_preview_active and _usv_preview_root != null and is_instance_valid(_usv_preview_root):
+		var usv_center: Vector3 = _usv_preview_root.global_position + Vector3(0.0, 0.14, 0.0)
+		var usv_min_r: float = minf(maxf(0.68, _usv_preview_aabb_size.length() * 0.5) + 0.22, 4.25)
+		var from_usv: Vector3 = safe_p - usv_center
+		if from_usv.length() < usv_min_r:
+			var push_dir_u: Vector3 = from_usv.normalized() if from_usv.length_squared() > 1e-4 else Vector3(-0.6, 0.45, 0.65).normalized()
+			safe_p = usv_center + push_dir_u * usv_min_r
+			safe_p.x = clampf(safe_p.x, -6.55, 6.55)
+			safe_p.y = clampf(safe_p.y, 0.24, 4.88)
+			safe_p.z = clampf(safe_p.z, -4.55, 4.55)
+			hit = true
+	elif rov != null and is_instance_valid(rov):
 		var rov_center: Vector3 = rov.global_position
-		var rov_min_r: float = maxf(0.28, rov.hull_aabb.size.length() * 0.5) + 0.18
+		var rov_min_r: float = minf(maxf(0.28, rov.hull_aabb.size.length() * 0.5) + 0.18, 4.25)
 		var from_rov: Vector3 = safe_p - rov_center
 		if from_rov.length() < rov_min_r:
 			var push_dir: Vector3 = from_rov.normalized() if from_rov.length_squared() > 1e-4 else Vector3(0.0, 0.6, 0.8).normalized()
 			safe_p = rov_center + push_dir * rov_min_r
+			safe_p.x = clampf(safe_p.x, -6.55, 6.55)
+			safe_p.y = clampf(safe_p.y, 0.24, 4.88)
+			safe_p.z = clampf(safe_p.z, -4.55, 4.55)
 			hit = true
 
 	# Pass 4: Iterative solid depenetration against ALL hangar & ROV colliders (zero object clipping!)
@@ -504,8 +852,10 @@ func _resolve_workshop_cam_pos(look_target: Vector3, desired_pos: Vector3) -> Di
 func _process(delta: float) -> void:
 	if cam != null:
 		if _manual_orbit:
-			var hull_r: float = maxf(0.28, rov.hull_aabb.size.length() * 0.5) if rov != null else 0.34
-			_orbit_dist = clampf(_orbit_dist, hull_r + 0.32, 6.5)
+			var hull_r: float = maxf(0.65, _usv_preview_aabb_size.length() * 0.5) if _usv_preview_active else (maxf(0.28, rov.hull_aabb.size.length() * 0.5) if rov != null else 0.34)
+			var min_od: float = clampf(hull_r + 0.32, 0.72, 4.35)
+			var max_od: float = maxf(6.5, min_od + 1.0)
+			_orbit_dist = clampf(_orbit_dist, min_od, max_od)
 			var ox: float = _orbit_dist * cos(_orbit_pitch) * sin(_orbit_yaw)
 			var oy: float = _orbit_dist * sin(_orbit_pitch)
 			var oz: float = _orbit_dist * cos(_orbit_pitch) * cos(_orbit_yaw)
@@ -540,22 +890,38 @@ func _unhandled_input(event: InputEvent) -> void:
 		var kev := event as InputEventKey
 		if kev.pressed and not kev.echo:
 			if kev.keycode == KEY_F9 and _controls_overlay != null:
+				_reset_orbit_cursor()
 				if _controls_overlay.visible:
 					_controls_overlay.close_overlay()
 				else:
 					_controls_overlay.open_overlay()
 				get_viewport().set_input_as_handled()
 				return
+			elif kev.keycode == KEY_F10:
+				_reset_orbit_cursor()
+				get_viewport().set_input_as_handled()
+				_on_open_advanced_workshop()
+				return
 			elif kev.keycode == KEY_ESCAPE:
 				if _controls_overlay != null and _controls_overlay.visible:
 					_controls_overlay.close_overlay()
+					_reset_orbit_cursor()
 					get_viewport().set_input_as_handled()
 					return
 				if _dyno_overlay != null and _dyno_overlay.visible:
 					_dyno_overlay.close_overlay()
+					_reset_orbit_cursor()
 					get_viewport().set_input_as_handled()
 					return
 	if (_controls_overlay != null and _controls_overlay.visible) or (_dyno_overlay != null and _dyno_overlay.visible):
+		return
+	if console.home.visible:
+		return
+	if event.is_action_pressed("ui_cancel"):
+		console.show_home()
+		get_viewport().set_input_as_handled()
+		return
+	if console.editor.enabled:
 		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
@@ -565,96 +931,35 @@ func _unhandled_input(event: InputEvent) -> void:
 				_manual_orbit = true
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
 			_manual_orbit = true
-			var min_od: float = (maxf(0.28, rov.hull_aabb.size.length() * 0.5) + 0.32) if rov != null else 0.72
-			_orbit_dist = clampf(_orbit_dist - 0.25, min_od, 6.5)
+			var hr_u: float = maxf(0.65, _usv_preview_aabb_size.length() * 0.5) if _usv_preview_active else (maxf(0.28, rov.hull_aabb.size.length() * 0.5) if rov != null else 0.34)
+			var min_od: float = clampf(hr_u + 0.32, 0.72, 4.35)
+			var max_od: float = maxf(6.5, min_od + 1.0)
+			_orbit_dist = clampf(_orbit_dist - 0.25, min_od, max_od)
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
 			_manual_orbit = true
-			var min_od2: float = (maxf(0.28, rov.hull_aabb.size.length() * 0.5) + 0.32) if rov != null else 0.72
-			_orbit_dist = clampf(_orbit_dist + 0.25, min_od2, 6.5)
+			var hr_d: float = maxf(0.65, _usv_preview_aabb_size.length() * 0.5) if _usv_preview_active else (maxf(0.28, rov.hull_aabb.size.length() * 0.5) if rov != null else 0.34)
+			var min_od2: float = clampf(hr_d + 0.32, 0.72, 4.35)
+			var max_od2: float = maxf(6.5, min_od2 + 1.0)
+			_orbit_dist = clampf(_orbit_dist + 0.25, min_od2, max_od2)
 	elif event is InputEventMouseMotion and _orbit_active:
 		var mm := event as InputEventMouseMotion
 		_orbit_yaw -= mm.relative.x * 0.008
 		_orbit_pitch = clampf(_orbit_pitch + mm.relative.y * 0.007, -0.30, 1.25)
 
 
+func _controls_overlay_open() -> void:
+	_reset_orbit_cursor()
+	_controls_overlay.open_overlay()
+
+
 func _build_ui() -> void:
 	_ui_layer = CanvasLayer.new()
 	_ui_layer.layer = 10
 	add_child(_ui_layer)
-
-	var root := Control.new()
-	root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	root.theme = CockpitTheme.get_theme()
-	_ui_layer.add_child(root)
-
-	# Top Title & Dive-Return Status Strip
-	var top_bar := PanelContainer.new()
-	top_bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	top_bar.offset_left = 14.0; top_bar.offset_top = 12.0; top_bar.offset_right = -14.0; top_bar.offset_bottom = 58.0
-	top_bar.add_theme_stylebox_override("panel", CockpitTheme.make_panel_style(CockpitTheme.BG_OBSIDIAN, CockpitTheme.BORDER_SUBTLE, 1, 6, 10))
-	root.add_child(top_bar)
-
-	var top_h := HBoxContainer.new()
-	top_h.add_theme_constant_override("separation", 12)
-	top_bar.add_child(top_h)
-
-	var title := Label.new()
-	title.text = "ROVLab ATÖLYE & HANGAR"
-	title.add_theme_font_size_override("font_size", 15)
-	title.add_theme_color_override("font_color", CockpitTheme.TEXT_PRIMARY)
-	top_h.add_child(title)
-
-	_status_lbl = Label.new()
-	_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_status_lbl.add_theme_font_size_override("font_size", 12)
-	_status_lbl.add_theme_color_override("font_color", CockpitTheme.GREEN_BRIGHT)
-	top_h.add_child(_status_lbl)
-
-	_repair_btn = Button.new()
-	_repair_btn.text = "🔧 Tamir & Şarj Et (%100)"
-	CockpitTheme.style_action_button(_repair_btn, "red")
-	_repair_btn.pressed.connect(_on_repair_pressed)
-	top_h.add_child(_repair_btn)
-
-	var btn_dyno_top := Button.new()
-	btn_dyno_top.text = "🧪 Dyno Lab"
-	CockpitTheme.style_action_button(btn_dyno_top, "green")
-	btn_dyno_top.pressed.connect(func():
-		if _dyno_overlay != null and _active_cfg != null:
-			_dyno_overlay.open_for_config(_active_cfg)
-	)
-	top_h.add_child(btn_dyno_top)
-
-	var btn_ctrl_top := Button.new()
-	btn_ctrl_top.text = "🎮 Kontroller (F9)"
-	CockpitTheme.style_action_button(btn_ctrl_top, "slate")
-	btn_ctrl_top.pressed.connect(func():
-		if _controls_overlay != null:
-			_controls_overlay.open_overlay()
-	)
-	top_h.add_child(btn_ctrl_top)
-
-	var btn_quit_top := Button.new()
-	btn_quit_top.text = "✖ Çıkış"
-	CockpitTheme.style_action_button(btn_quit_top, "charcoal")
-	btn_quit_top.pressed.connect(func(): get_tree().quit())
-	top_h.add_child(btn_quit_top)
-
-	# Left Hangar Configuration Panel (compact, opaque matte gray)
-	var left_p := PanelContainer.new()
-	left_p.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	left_p.offset_left = 12.0; left_p.offset_top = 68.0; left_p.offset_right = 292.0; left_p.offset_bottom = 656.0
-	left_p.add_theme_stylebox_override("panel", CockpitTheme.make_panel_style(CockpitTheme.BG_OBSIDIAN, CockpitTheme.BORDER_SUBTLE, 1, 7, 12))
-	root.add_child(left_p)
-
-	var lv := VBoxContainer.new()
-	lv.add_theme_constant_override("separation", 7)
-	left_p.add_child(lv)
-
-	var s1 := Label.new(); s1.text = "ARAÇ & EKİPMAN"; s1.add_theme_font_size_override("font_size", 11); s1.add_theme_color_override("font_color", CockpitTheme.RED_BRIGHT)
-	lv.add_child(s1)
-
+	_ui_layer.add_child(console)
+	console.build(self)
+	var lv: VBoxContainer = console.pages[0]
+	console.caption(lv,"ŞASİ")
 	_variant_opt = OptionButton.new()
 	for vo in VARIANT_OPTIONS:
 		_variant_opt.add_item(str(vo[1]))
@@ -662,16 +967,25 @@ func _build_ui() -> void:
 	_variant_opt.item_selected.connect(_on_variant_picked)
 	lv.add_child(_variant_opt)
 
+	console.caption(lv,"BASINÇLI HAZNE")
+	_enclosure_opt = OptionButton.new()
+	for eo in ENCLOSURE_OPTIONS:
+		_enclosure_opt.add_item(str(eo[1]))
+		_enclosure_opt.set_item_metadata(_enclosure_opt.item_count - 1, str(eo[0]))
+	_enclosure_opt.item_selected.connect(_on_enclosure_picked)
+	lv.add_child(_enclosure_opt)
+
+	lv = console.pages[1]
+	console.caption(lv,"EKİPMAN PAKETİ")
 	_kit_opt = OptionButton.new()
 	_kit_opt.add_item("Kit: Boş Şasi (2×LED)"); _kit_opt.set_item_metadata(0, "bare_2led")
 	_kit_opt.add_item("Kit: Gözlem (Altimetre+Lazer)"); _kit_opt.set_item_metadata(1, "inspection_kit")
 	_kit_opt.add_item("Kit: Tam Offshore (Sonar+DVL+Kol)"); _kit_opt.set_item_metadata(2, "full_offshore_kit")
-	_kit_opt.add_item("Kit: Özel Konfigürasyon"); _kit_opt.set_item_metadata(3, "custom")
+	_kit_opt.add_item("Özel yerleşim"); _kit_opt.set_item_metadata(3, "custom")
 	_kit_opt.item_selected.connect(_on_kit_picked)
 	lv.add_child(_kit_opt)
 
-	var lbl_t := Label.new(); lbl_t.text = "Ön Görev Aleti (Tek Slot):"; lbl_t.add_theme_font_size_override("font_size", 11)
-	lv.add_child(lbl_t)
+	console.caption(lv,"ÖN EKİPMAN")
 	_tool_opt = OptionButton.new()
 	for to in FRONT_TOOL_OPTIONS:
 		_tool_opt.add_item(str(to[1]))
@@ -679,34 +993,106 @@ func _build_ui() -> void:
 	_tool_opt.item_selected.connect(_on_tool_picked)
 	lv.add_child(_tool_opt)
 
+	console.caption(lv,"SENSÖRLER")
 	_chk_sonar = CheckBox.new(); _chk_sonar.text = "Ping360 Sonar"; _chk_sonar.toggled.connect(func(v): _on_acc_toggle("has_sonar", v)); lv.add_child(_chk_sonar)
 	_chk_dvl = CheckBox.new(); _chk_dvl.text = "DVL-A50 Hız Sensörü"; _chk_dvl.toggled.connect(func(v): _on_acc_toggle("has_dvl", v)); lv.add_child(_chk_dvl)
 	_chk_alt = CheckBox.new(); _chk_alt.text = "Ping1D Altimetre"; _chk_alt.toggled.connect(func(v): _on_acc_toggle("has_altimeter", v)); lv.add_child(_chk_alt)
 	_chk_lasers = CheckBox.new(); _chk_lasers.text = "10 cm Çift Ölçüm Lazeri"; _chk_lasers.toggled.connect(func(v): _on_acc_toggle("has_lasers", v)); lv.add_child(_chk_lasers)
+	lv = console.pages[2]
 	_chk_batt = CheckBox.new(); _chk_batt.text = "Ek 4S LiPo Batarya Tüpü"; _chk_batt.toggled.connect(func(v): _on_acc_toggle("extra_battery", v)); lv.add_child(_chk_batt)
 
+	lv = console.pages[0]
+	console.caption(lv,"DENGE")
 	_hydro_lbl = Label.new()
 	_hydro_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hydro_lbl.add_theme_font_size_override("font_size", 11)
-	_hydro_lbl.add_theme_color_override("font_color", CockpitTheme.TEXT_SECONDARY)
+	_hydro_lbl.add_theme_font_size_override("font_size", 16)
+	_hydro_lbl.add_theme_color_override("font_color", Color("b4d0df"))
 	lv.add_child(_hydro_lbl)
 
-	var btn_ab := Button.new()
-	btn_ab.text = "⚖ Oto Dengele (Güvenli Köpük/Balast)"
-	CockpitTheme.style_action_button(btn_ab, "slate")
-	btn_ab.pressed.connect(_on_auto_balance)
-	lv.add_child(btn_ab)
+	console.action(lv,"Otomatik dengele",_on_auto_balance,"gauge")
+	_tank_btn = console.action(lv,"Havuzda test et",toggle_test_tank,"hull")
+	console.action(lv,"Harici CAD (.3MF/.STEP) · F10",_on_open_advanced_workshop,"tool")
+	console.action(lv,"Motor test tezgâhı",func():
+		_reset_orbit_cursor()
+		_dyno_overlay.open_for_config(_active_cfg)
+	,"gauge")
 
-	_tank_btn = Button.new()
-	_tank_btn.text = "💧 Havuz Denge Testine Al"
-	CockpitTheme.style_action_button(_tank_btn, "charcoal")
-	_tank_btn.pressed.connect(toggle_test_tank)
-	lv.add_child(_tank_btn)
+	lv = console.pages[2]
+	_batt_info_lbl = Label.new()
+	_batt_info_lbl.add_theme_font_size_override("font_size", 16)
+	_batt_info_lbl.add_theme_color_override("font_color", CockpitTheme.TEXT_SECONDARY)
+	lv.add_child(_batt_info_lbl)
 
-	lv.add_child(HSeparator.new())
-	var s2 := Label.new(); s2.text = "DALIŞ BÖLGESİ (4 HARİTA)"; s2.add_theme_font_size_override("font_size", 11); s2.add_theme_color_override("font_color", CockpitTheme.RED_BRIGHT)
-	lv.add_child(s2)
+	var drain_row := HBoxContainer.new()
+	lv.add_child(drain_row)
+	console.caption(drain_row,"Tüketim   ")
+	_batt_drain_opt = OptionButton.new()
+	_batt_drain_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for sc_pair in [[1.0, "1x (Gerçek Zaman)"], [4.0, "4x (Hızlı)"], [8.0, "8x (Test)"]]:
+		_batt_drain_opt.add_item(str(sc_pair[1]))
+		_batt_drain_opt.set_item_metadata(_batt_drain_opt.item_count - 1, float(sc_pair[0]))
+	_batt_drain_opt.item_selected.connect(_on_batt_drain_picked)
+	drain_row.add_child(_batt_drain_opt)
 
+	console.caption(lv,"KABLO FİZİĞİ")
+	_tether_mode_opt = OptionButton.new()
+	for tm in TETHER_MODE_OPTIONS:
+		_tether_mode_opt.add_item(str(tm[1]))
+		_tether_mode_opt.set_item_metadata(_tether_mode_opt.item_count - 1, str(tm[0]))
+	_tether_mode_opt.item_selected.connect(_on_tether_mode_picked)
+	lv.add_child(_tether_mode_opt)
+
+	_tether_type_opt = OptionButton.new()
+	for kind in TetherSim.CABLES:
+		_tether_type_opt.add_item(TetherSim.cable_label(kind))
+		_tether_type_opt.set_item_metadata(_tether_type_opt.item_count - 1, kind)
+	_tether_type_opt.item_selected.connect(_on_tether_type_picked)
+	_tether_type_opt.visible = not TetherSim.TETHER_SUSPENDED
+	lv.add_child(_tether_type_opt)
+
+	_tether_len_box = VBoxContainer.new()
+	_tether_len_box.add_theme_constant_override("separation", 8)
+	lv.add_child(_tether_len_box)
+	console.caption(_tether_len_box, "KABLO BOYU (MAKARA)")
+	_tether_len_preset_opt = OptionButton.new()
+	for tlp in TETHER_LEN_PRESETS:
+		_tether_len_preset_opt.add_item(str(tlp[1]))
+		_tether_len_preset_opt.set_item_metadata(_tether_len_preset_opt.item_count - 1, str(tlp[0]))
+	_tether_len_preset_opt.item_selected.connect(_on_tether_len_preset_picked)
+	_tether_len_box.add_child(_tether_len_preset_opt)
+
+	var tl_row := HBoxContainer.new()
+	_tether_len_box.add_child(tl_row)
+	var tl_lbl := console.hint(tl_row, "Özel boy (15–500 m):")
+	tl_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tether_len_custom_spin = SpinBox.new()
+	_tether_len_custom_spin.min_value = 15.0; _tether_len_custom_spin.max_value = 500.0; _tether_len_custom_spin.step = 5.0
+	_tether_len_custom_spin.suffix = " m"; _tether_len_custom_spin.value = 50.0
+	_tether_len_custom_spin.custom_minimum_size = Vector2(126, 40)
+	_tether_len_custom_spin.value_changed.connect(_on_tether_len_custom_changed)
+	tl_row.add_child(_tether_len_custom_spin)
+
+	lv = console.pages[4]
+	_chk_tutorials = CheckBox.new()
+	_chk_tutorials.text = "Öğreticiler Aktif"
+	_chk_tutorials.toggled.connect(func(v: bool):
+		var gs_t: Node = get_node_or_null("/root/GameSession")
+		if gs_t != null:
+			gs_t.call("set_tutorials_enabled", v)
+	)
+	lv.add_child(_chk_tutorials)
+
+	_chk_markers = CheckBox.new()
+	_chk_markers.text = "3B Yer İşaretleri"
+	_chk_markers.toggled.connect(func(v: bool):
+		var gs_m: Node = get_node_or_null("/root/GameSession")
+		if gs_m != null:
+			gs_m.call("set_world_markers_enabled", v)
+	)
+	lv.add_child(_chk_markers)
+
+	lv = console.pages[3]
+	console.caption(lv,"BÖLGE")
 	_site_opt = OptionButton.new()
 	for sm in UnderwaterWorld.DIVE_SITES:
 		_site_opt.add_item(str(sm["title"]))
@@ -714,41 +1100,157 @@ func _build_ui() -> void:
 	_site_opt.item_selected.connect(_on_site_picked)
 	lv.add_child(_site_opt)
 
+	console.caption(lv,"SU KOŞULLARI")
 	_env_opt = OptionButton.new()
-	_env_opt.add_item("🌊 Açık Deniz", UnderwaterWorld.EnvironmentProfile.OPEN_SEA)
-	_env_opt.add_item("🌑 Gece / Abisal", UnderwaterWorld.EnvironmentProfile.NIGHT_DIVE)
-	_env_opt.add_item("🌫 Bulanık Göl", UnderwaterWorld.EnvironmentProfile.TURBID_LAKE)
-	_env_opt.add_item("🏝 Kıyı / Resif", UnderwaterWorld.EnvironmentProfile.COASTAL_REEF)
-	_env_opt.add_item("🧪 Test Havuzu", UnderwaterWorld.EnvironmentProfile.TEST_POOL)
+	_env_opt.add_item("Açık Deniz", UnderwaterWorld.EnvironmentProfile.OPEN_SEA)
+	_env_opt.add_item("Gece / Abisal", UnderwaterWorld.EnvironmentProfile.NIGHT_DIVE)
+	_env_opt.add_item("Bulanık Göl", UnderwaterWorld.EnvironmentProfile.TURBID_LAKE)
+	_env_opt.add_item("Kıyı / Resif", UnderwaterWorld.EnvironmentProfile.COASTAL_REEF)
+	_env_opt.add_item("Test Havuzu", UnderwaterWorld.EnvironmentProfile.TEST_POOL)
 	_env_opt.item_selected.connect(_on_env_picked)
 	lv.add_child(_env_opt)
 
-	var btn_dive := Button.new()
-	btn_dive.text = "▶  DALIŞA BAŞLA"
-	btn_dive.custom_minimum_size = Vector2(0, 42)
-	CockpitTheme.style_action_button(btn_dive, "red")
-	btn_dive.pressed.connect(_on_launch_dive)
-	lv.add_child(btn_dive)
+	_depth_warn_lbl = console.hint(lv,"")
+	_depth_warn_lbl.visible = false
 
-	# Bottom Camera Anchor Bar (5 CamAnchor_* presets)
-	var cam_bar := PanelContainer.new()
-	cam_bar.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	cam_bar.offset_left = 326.0; cam_bar.offset_top = -54.0; cam_bar.offset_right = -14.0; cam_bar.offset_bottom = -12.0
-	cam_bar.add_theme_stylebox_override("panel", CockpitTheme.make_panel_style(CockpitTheme.BG_OBSIDIAN, CockpitTheme.BORDER_SUBTLE, 1, 6, 8))
-	root.add_child(cam_bar)
+	# Page 6: Surface Vessel (USV) — Degz Kemi & BlueBoat + Weather/Time + Tandem Cable
+	var pg_usv: VBoxContainer = console.pages[6]
+	_usv_note_lbl = console.hint(pg_usv, "")
+	_usv_site_btn = console.action(pg_usv, "Açık Deniz (USV) Haritasını Seç", func():
+		var idx_oo: int = -1
+		for i in range(_site_opt.item_count):
+			if str(_site_opt.get_item_metadata(i)) == "acik_deniz_kemi":
+				idx_oo = i
+				break
+		if idx_oo >= 0:
+			_site_opt.select(idx_oo)
+			_on_site_picked(idx_oo)
+	, "pin", true, 46, 16)
 
-	var ch := HBoxContainer.new()
-	ch.alignment = BoxContainer.ALIGNMENT_CENTER
-	ch.add_theme_constant_override("separation", 8)
-	cam_bar.add_child(ch)
-	for cp in CAM_PRESET_ORDER:
-		var ck: String = str(cp[0])
-		var cb := Button.new()
-		cb.text = str(cp[1])
-		CockpitTheme.style_action_button(cb, "slate" if ck == _active_cam_key else "dark")
-		cb.pressed.connect(func(): _apply_cam_anchor(ck))
-		ch.add_child(cb)
-		_cam_btns[ck] = cb
+	console.caption(pg_usv, "SU ÜSTÜ ARACI MODELİ")
+	_usv_variant_opt = OptionButton.new()
+	for uv in USVConfigScript.get_variant_list():
+		_usv_variant_opt.add_item(str(uv["display_name"]))
+		_usv_variant_opt.set_item_metadata(_usv_variant_opt.item_count - 1, str(uv["id"]))
+	_usv_variant_opt.item_selected.connect(_on_usv_variant_picked)
+	pg_usv.add_child(_usv_variant_opt)
+
+	console.caption(pg_usv, "GÖVDE KAPLAMA & RENK")
+	_usv_livery_opt = OptionButton.new()
+	for lv_it in USVConfigScript.get_livery_list():
+		_usv_livery_opt.add_item(str(lv_it["name"]))
+		_usv_livery_opt.set_item_metadata(_usv_livery_opt.item_count - 1, str(lv_it["id"]))
+	_usv_livery_opt.item_selected.connect(_on_usv_livery_picked)
+	pg_usv.add_child(_usv_livery_opt)
+
+	console.caption(pg_usv, "DONANIM & MOD")
+	_usv_carry_rov_chk = CheckBox.new()
+	_usv_carry_rov_chk.text = "ROV Taşıma Modu (Kızakta ROV)"
+	_usv_carry_rov_chk.toggled.connect(func(v: bool):
+		if _suppress_usv_sync: return
+		var gs_c: Node = get_node_or_null("/root/GameSession")
+		if gs_c != null and gs_c.has_method("set_usv_options"):
+			gs_c.call("set_usv_options", v, null, null)
+		if _usv_preview_active:
+			_rebuild_usv_preview()
+		_sync_ui_from_config()
+	)
+	pg_usv.add_child(_usv_carry_rov_chk)
+
+	_usv_bow_cam_chk = CheckBox.new()
+	_usv_bow_cam_chk.text = "Burun Kamerası (Sabit Geniş Açı)"
+	_usv_bow_cam_chk.toggled.connect(func(v: bool):
+		if _suppress_usv_sync: return
+		var gs_b: Node = get_node_or_null("/root/GameSession")
+		if gs_b != null and gs_b.has_method("set_usv_selection"):
+			gs_b.call("set_usv_selection", str(gs_b.get("selected_usv_variant")), str(gs_b.get("selected_usv_livery")), v, str(gs_b.get("selected_usv_support_mode")))
+		if _usv_preview_active:
+			_rebuild_usv_preview()
+		_sync_ui_from_config()
+	)
+	pg_usv.add_child(_usv_bow_cam_chk)
+
+	_usv_dvl_chk = CheckBox.new()
+	_usv_dvl_chk.text = "DVL Dalga-Akıntı Dengeleme"
+	_usv_dvl_chk.toggled.connect(func(v: bool):
+		if _suppress_usv_sync: return
+		var gs_d: Node = get_node_or_null("/root/GameSession")
+		if gs_d != null and gs_d.has_method("set_usv_options"):
+			gs_d.call("set_usv_options", null, v, null)
+		if _usv_preview_active:
+			_rebuild_usv_preview()
+		_sync_ui_from_config()
+	)
+	pg_usv.add_child(_usv_dvl_chk)
+
+	_usv_sonar_chk = CheckBox.new()
+	_usv_sonar_chk.text = "Yüzey Ping / Alt-Su Sonarı"
+	_usv_sonar_chk.toggled.connect(func(v: bool):
+		if _suppress_usv_sync: return
+		var gs_s: Node = get_node_or_null("/root/GameSession")
+		if gs_s != null and gs_s.has_method("set_usv_options"):
+			gs_s.call("set_usv_options", null, null, v)
+		if _usv_preview_active:
+			_rebuild_usv_preview()
+		_sync_ui_from_config()
+	)
+	pg_usv.add_child(_usv_sonar_chk)
+
+	console.caption(pg_usv, "HAVA DURUMU & SAAT")
+	_usv_weather_opt = OptionButton.new()
+	for w_it in WeatherTimeSystemScript.get_weather_options():
+		_usv_weather_opt.add_item(str(w_it[1]))
+		_usv_weather_opt.set_item_metadata(_usv_weather_opt.item_count - 1, str(w_it[0]))
+	_usv_weather_opt.item_selected.connect(func(idx: int):
+		if _suppress_usv_sync: return
+		var gs_w: Node = get_node_or_null("/root/GameSession")
+		if gs_w != null and gs_w.has_method("set_weather_settings"):
+			gs_w.call("set_weather_settings", str(_usv_weather_opt.get_item_metadata(idx)), "")
+		_sync_ui_from_config()
+	)
+	pg_usv.add_child(_usv_weather_opt)
+
+	_usv_time_opt = OptionButton.new()
+	for t_it in WeatherTimeSystemScript.get_time_options():
+		_usv_time_opt.add_item(str(t_it[1]))
+		_usv_time_opt.set_item_metadata(_usv_time_opt.item_count - 1, str(t_it[0]))
+	_usv_time_opt.item_selected.connect(func(idx: int):
+		if _suppress_usv_sync: return
+		var gs_tm: Node = get_node_or_null("/root/GameSession")
+		if gs_tm != null and gs_tm.has_method("set_weather_settings"):
+			gs_tm.call("set_weather_settings", "", str(_usv_time_opt.get_item_metadata(idx)))
+		_sync_ui_from_config()
+	)
+	pg_usv.add_child(_usv_time_opt)
+
+	console.caption(pg_usv, "ROV SUALTINDAYKEN DESTEK MODU")
+	_usv_support_opt = OptionButton.new()
+	_usv_support_opt.add_item("Serbest / Sürüklenebilir (Kablo ile Çek)"); _usv_support_opt.set_item_metadata(0, "drift")
+	_usv_support_opt.add_item("GPS LOITER (Konum Tut)"); _usv_support_opt.set_item_metadata(1, "loiter")
+	_usv_support_opt.add_item("USBL Takip (ROV'u Üstten İzle)"); _usv_support_opt.set_item_metadata(2, "follow_rov")
+	_usv_support_opt.item_selected.connect(_on_usv_support_picked)
+	pg_usv.add_child(_usv_support_opt)
+
+	console.caption(pg_usv, "TANDEM KABLO BOYU")
+	_usv_cable_preset_opt = OptionButton.new()
+	for tlp2 in TETHER_LEN_PRESETS:
+		_usv_cable_preset_opt.add_item(str(tlp2[1]))
+		_usv_cable_preset_opt.set_item_metadata(_usv_cable_preset_opt.item_count - 1, str(tlp2[0]))
+	_usv_cable_preset_opt.item_selected.connect(_on_usv_cable_preset_picked)
+	pg_usv.add_child(_usv_cable_preset_opt)
+
+	var uc_row := HBoxContainer.new()
+	pg_usv.add_child(uc_row)
+	var ucl := console.hint(uc_row, "Özel boy (15–500 m):")
+	ucl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_usv_cable_custom_spin = SpinBox.new()
+	_usv_cable_custom_spin.min_value = 15.0; _usv_cable_custom_spin.max_value = 500.0; _usv_cable_custom_spin.step = 5.0
+	_usv_cable_custom_spin.suffix = " m"; _usv_cable_custom_spin.value = 50.0
+	_usv_cable_custom_spin.custom_minimum_size = Vector2(126, 40)
+	_usv_cable_custom_spin.value_changed.connect(_on_tether_len_custom_changed)
+	uc_row.add_child(_usv_cable_custom_spin)
+
+	_usv_spec_lbl = console.hint(pg_usv, "")
 
 	_slot_conflict_dlg = ConfirmationDialog.new()
 	_slot_conflict_dlg.title = "Konum Dolu Uyarısı"
@@ -763,10 +1265,11 @@ func _build_ui() -> void:
 		_pending_tool_key = ""
 		_sync_ui_from_config()
 	)
-	root.add_child(_slot_conflict_dlg)
+	console.add_child(_slot_conflict_dlg)
 
 	_controls_overlay = ControlsSettingsOverlay.new()
 	_controls_overlay.name = "WorkshopControlsOverlay"
+	_controls_overlay.closed.connect(_reset_orbit_cursor)
 	add_child(_controls_overlay)
 	var al_ic: Node = get_node_or_null("/root/InputController")
 	if al_ic != null:
@@ -774,9 +1277,84 @@ func _build_ui() -> void:
 
 	_dyno_overlay = DynoLabOverlay.new()
 	_dyno_overlay.name = "WorkshopDynoOverlay"
+	_dyno_overlay.closed.connect(_reset_orbit_cursor)
 	add_child(_dyno_overlay)
 
-	CockpitTheme.disable_focus_tree(root)
+
+
+func _is_custom_cad_config() -> bool:
+	if _active_cfg == null:
+		return false
+	if not _active_cfg.cad_file_path.is_empty():
+		return true
+	for vo in VARIANT_OPTIONS:
+		if str(vo[0]) == _active_cfg.variant_id:
+			return false
+	return true
+
+
+func _is_builtin_slot_checked() -> bool:
+	return _active_cfg != null and _active_cfg.cad_file_path.is_empty() and ROVAssetLoader.has_builtin_glb(_active_cfg.variant_id)
+
+
+func _is_front_tool_supported(tool_key: String) -> bool:
+	if tool_key == "none" or not _is_builtin_slot_checked():
+		return true
+	var slot_name: String = "Slot_HeavyArm" if tool_key == "heavy_arm_5dof" else "Slot_FrontTool"
+	return ROVAssetLoader.variant_has_slot(_active_cfg.variant_id, slot_name)
+
+
+func _is_accessory_supported(acc_key: String) -> bool:
+	if _active_cfg.accessories.get("mount_layout",{}).has(acc_key.trim_prefix("has_")):
+		return true
+	if not _is_builtin_slot_checked():
+		return true
+	var slot_map := {
+		"has_sonar": "Slot_Ping360",
+		"has_dvl": "Slot_DVL",
+		"has_altimeter": "Slot_Ping1D",
+		"has_lasers": "Slot_ScalingLasers",
+		"extra_battery": "Slot_AuxBattery",
+	}
+	if not slot_map.has(acc_key):
+		return true
+	return ROVAssetLoader.variant_has_slot(_active_cfg.variant_id, str(slot_map[acc_key]))
+
+
+func _populate_variant_options() -> void:
+	if _variant_opt == null:
+		return
+	_variant_opt.clear()
+	for vo in VARIANT_OPTIONS:
+		_variant_opt.add_item(str(vo[1]))
+		_variant_opt.set_item_metadata(_variant_opt.item_count - 1, str(vo[0]))
+	var saved_designs: Array[Dictionary] = ROVConfig.discover_garage_designs()
+	for d in saved_designs:
+		var dpath: String = str(d.get("path", ""))
+		var dname: String = str(d.get("design_name", "Özel Araç"))
+		var mcnt: int = int(d.get("thruster_count", 0))
+		_variant_opt.add_item("★ %s (%dM · CAD)" % [dname, mcnt])
+		_variant_opt.set_item_metadata(_variant_opt.item_count - 1, "custom::" + dpath)
+
+	var sel_idx: int = -1
+	if _active_cfg != null and not _active_cfg.custom_design_path.is_empty():
+		var target_meta: String = "custom::" + _active_cfg.custom_design_path
+		for i in range(_variant_opt.item_count):
+			if str(_variant_opt.get_item_metadata(i)) == target_meta:
+				sel_idx = i
+				break
+	if sel_idx < 0 and _is_custom_cad_config():
+		var custom_label: String = "★ Özel tasarım · %s" % _active_cfg.design_name
+		_variant_opt.add_item(custom_label)
+		sel_idx = _variant_opt.item_count - 1
+		_variant_opt.set_item_metadata(sel_idx, "__custom_cad__")
+	elif sel_idx < 0 and _active_cfg != null:
+		for i in range(_variant_opt.item_count):
+			if str(_variant_opt.get_item_metadata(i)) == _active_cfg.variant_id:
+				sel_idx = i
+				break
+	if sel_idx >= 0:
+		_variant_opt.select(sel_idx)
 
 
 func _sync_ui_from_config() -> void:
@@ -784,9 +1362,13 @@ func _sync_ui_from_config() -> void:
 		return
 	var gs: Node = get_node_or_null("/root/GameSession")
 	if _variant_opt != null:
-		for i in range(_variant_opt.item_count):
-			if str(_variant_opt.get_item_metadata(i)) == _active_cfg.variant_id:
-				_variant_opt.select(i)
+		_populate_variant_options()
+	if _enclosure_opt != null:
+		_enclosure_opt.set_item_disabled(3, _active_cfg.variant_id != "atlas8")
+		var enc_id: String = str(_active_cfg.enclosure.get("id", "acrylic_4in"))
+		for i in range(_enclosure_opt.item_count):
+			if str(_enclosure_opt.get_item_metadata(i)) == enc_id:
+				_enclosure_opt.select(i)
 				break
 	if _kit_opt != null:
 		var kid: String = _active_cfg.get_equipment_kit_id()
@@ -799,20 +1381,61 @@ func _sync_ui_from_config() -> void:
 	if _tool_opt != null:
 		var ft: String = _active_cfg.get_front_tool_id()
 		for i in range(_tool_opt.item_count):
-			if str(_tool_opt.get_item_metadata(i)) == ft:
+			var tk: String = str(_tool_opt.get_item_metadata(i))
+			var ok_t: bool = _is_front_tool_supported(tk)
+			_tool_opt.set_item_disabled(i, not ok_t)
+			_tool_opt.set_item_tooltip(i, "" if ok_t else "Bu şaside yuva yok")
+			if tk == ft:
 				_tool_opt.select(i)
+	var acc_pairs := [
+		[_chk_sonar, "has_sonar", _active_cfg.has_sonar],
+		[_chk_dvl, "has_dvl", _active_cfg.has_dvl],
+		[_chk_alt, "has_altimeter", _active_cfg.has_altimeter()],
+		[_chk_lasers, "has_lasers", _active_cfg.has_lasers()],
+		[_chk_batt, "extra_battery", bool(_active_cfg.accessories.get("extra_battery", false))],
+	]
+	for ap in acc_pairs:
+		var cb: CheckBox = ap[0] as CheckBox
+		if cb != null:
+			var sup: bool = _is_accessory_supported(str(ap[1]))
+			cb.disabled = not sup
+			cb.tooltip_text = "" if sup else "Bu şaside yuva yok"
+			cb.set_pressed_no_signal(bool(ap[2]))
+	if _batt_info_lbl != null:
+		var cells: int = int(_active_cfg.battery.get("cells", 4))
+		var cap_ah: float = float(_active_cfg.battery.get("capacity_ah", _active_cfg.battery_capacity_ah))
+		var nom_v: float = float(_active_cfg.battery.get("nominal_v", _active_cfg.battery_voltage_nominal))
+		_batt_info_lbl.text = "Batarya: %dS %.0f Ah (%.1f V nominal)" % [cells, cap_ah, nom_v]
+	if gs != null and _batt_drain_opt != null:
+		var ds: float = float(gs.get("battery_drain_scale"))
+		var d_idx: int = 2 if ds >= 6.0 else (1 if ds >= 2.5 else 0)
+		_batt_drain_opt.select(d_idx)
+	if gs != null and _tether_mode_opt != null:
+		var tm_s: String = str(gs.get("tether_mode"))
+		for i in range(_tether_mode_opt.item_count):
+			if str(_tether_mode_opt.get_item_metadata(i)) == tm_s:
+				_tether_mode_opt.select(i)
 				break
-	if _chk_sonar != null: _chk_sonar.set_pressed_no_signal(_active_cfg.has_sonar)
-	if _chk_dvl != null: _chk_dvl.set_pressed_no_signal(_active_cfg.has_dvl)
-	if _chk_alt != null: _chk_alt.set_pressed_no_signal(_active_cfg.has_altimeter())
-	if _chk_lasers != null: _chk_lasers.set_pressed_no_signal(_active_cfg.has_lasers())
-	if _chk_batt != null: _chk_batt.set_pressed_no_signal(bool(_active_cfg.accessories.get("extra_battery", false)))
+		if _tether_type_opt != null:
+			_tether_type_opt.visible = (not TetherSim.TETHER_SUSPENDED) and (tm_s != "off")
+		if _tether_len_box != null:
+			_tether_len_box.visible = (not TetherSim.TETHER_SUSPENDED) and (tm_s != "off")
+	if _tether_type_opt != null:
+		for i in range(_tether_type_opt.item_count):
+			if str(_tether_type_opt.get_item_metadata(i)) == _active_cfg.tether_type:
+				_tether_type_opt.select(i)
+				break
+	if gs != null and _chk_tutorials != null:
+		_chk_tutorials.set_pressed_no_signal(bool(gs.get("tutorials_enabled")))
+	if gs != null and _chk_markers != null:
+		_chk_markers.set_pressed_no_signal(bool(gs.get("world_markers_enabled")))
+	var sid: String = str(gs.get("selected_site_id")) if gs != null else "baslangic"
 	if gs != null and _site_opt != null:
-		var sid: String = str(gs.get("selected_site_id"))
 		for i in range(_site_opt.item_count):
 			if str(_site_opt.get_item_metadata(i)) == sid:
 				_site_opt.select(i)
 				break
+	_update_depth_budget(sid,gs)
 	if gs != null and _env_opt != null:
 		_env_opt.select(clampi(int(gs.get("selected_env_profile")), 0, 4))
 	if _hydro_lbl != null:
@@ -821,6 +1444,176 @@ func _sync_ui_from_config() -> void:
 		_hydro_lbl.text = "Kütle: %.2f kg | Net: %+.2f kgf (%s)\nPitch: %+.1f° | Roll: %+.1f° | BG: %.1f cm\nEzilme Derinliği: %.0f m" % [
 			_active_cfg.dry_mass_kg, float(h["net_buoyancy_kgf"]), rho_tag, float(h["static_pitch_deg"]), float(h["static_roll_deg"]), float(h["bg_y_m"]) * 100.0, _active_cfg.crush_depth_m
 		]
+		if rov != null and rov.mixer.akin_steering:
+			_hydro_lbl.text += "\nA/D veya Q/E ile dön · Boşluk ↑ · Shift ↓"
+		elif _active_cfg.variant_id == "akin6" and not _active_cfg.akin_quad:
+			_hydro_lbl.text += "\nEski kayıt · 2 ana motor"
+
+	_sync_usv_and_tether_len_ui(sid, gs)
+	console.sync()
+
+
+func _sync_usv_and_tether_len_ui(sid: String, gs: Node) -> void:
+	_suppress_usv_sync = true
+	var is_usv_map: bool = UnderwaterWorld.is_usv_site(sid)
+	var eff_cable_m: float = float(gs.call("get_effective_tether_length_m", sid)) if (gs != null and gs.has_method("get_effective_tether_length_m")) else float(UnderwaterWorld.get_dive_site_meta(sid).get("max_tether_m", 185.0))
+	var cur_preset: String = str(gs.get("tether_length_preset")) if gs != null else "auto"
+	var cur_custom_m: float = float(gs.get("custom_tether_length_m")) if gs != null else 50.0
+	for opt_p in [_tether_len_preset_opt, _usv_cable_preset_opt]:
+		if opt_p != null:
+			for i in range(opt_p.item_count):
+				if str(opt_p.get_item_metadata(i)) == cur_preset:
+					opt_p.select(i)
+					break
+	for sp_c in [_tether_len_custom_spin, _usv_cable_custom_spin]:
+		if sp_c != null:
+			sp_c.value = cur_custom_m if cur_preset == "custom" else eff_cable_m
+	if _usv_site_btn != null:
+		_usv_site_btn.visible = not is_usv_map
+	if _usv_note_lbl != null:
+		if is_usv_map:
+			_usv_note_lbl.text = "Açık Deniz (USV) haritası aktif. Kemi / BlueBoat ve hava durumunu seçip DALIŞA BAŞLA'ya basın."
+			_usv_note_lbl.add_theme_color_override("font_color", Color("85e6c0"))
+		else:
+			_usv_note_lbl.text = "Su üstü araçları yalnızca 'Açık Deniz — Su Üstü Operasyonu' haritasında kullanılır. Tekneyi 3B inceleyip aşağıdaki butonla o haritaya geçebilirsin."
+			_usv_note_lbl.add_theme_color_override("font_color", Color("ffdd8a"))
+	var sel_usv_id: String = str(gs.get("selected_usv_variant")) if gs != null else "kemi_utras"
+	var sel_liv_id: String = str(gs.get("selected_usv_livery")) if gs != null else "degz_orange"
+	var sel_bow: bool = bool(gs.get("selected_usv_bow_cam")) if gs != null else true
+	var sel_sup: String = str(gs.get("selected_usv_support_mode")) if gs != null else "drift"
+	var sel_carry: bool = bool(gs.get("usv_carry_rov")) if (gs != null and gs.get("usv_carry_rov") != null) else true
+	var sel_dvl: bool = bool(gs.get("usv_has_dvl")) if (gs != null and gs.get("usv_has_dvl") != null) else true
+	var sel_sonar: bool = bool(gs.get("usv_has_sonar")) if (gs != null and gs.get("usv_has_sonar") != null) else true
+	var sel_wx: String = str(gs.get("weather_preset")) if (gs != null and gs.get("weather_preset") != null) else "auto"
+	var sel_tm: String = str(gs.get("time_of_day_mode")) if (gs != null and gs.get("time_of_day_mode") != null) else "auto"
+	var ucfg = USVConfigScript.create_by_variant(sel_usv_id)
+	ucfg.carry_rov_enabled = sel_carry
+	ucfg.has_dvl = sel_dvl
+	ucfg.has_sonar = sel_sonar
+	if _usv_variant_opt != null:
+		for i in range(_usv_variant_opt.item_count):
+			if str(_usv_variant_opt.get_item_metadata(i)) == sel_usv_id:
+				_usv_variant_opt.select(i); break
+	if _usv_livery_opt != null:
+		for i in range(_usv_livery_opt.item_count):
+			if str(_usv_livery_opt.get_item_metadata(i)) == sel_liv_id:
+				_usv_livery_opt.select(i); break
+	if _usv_bow_cam_chk != null: _usv_bow_cam_chk.set_pressed_no_signal(sel_bow)
+	if _usv_carry_rov_chk != null: _usv_carry_rov_chk.set_pressed_no_signal(sel_carry)
+	if _usv_dvl_chk != null: _usv_dvl_chk.set_pressed_no_signal(sel_dvl)
+	if _usv_sonar_chk != null: _usv_sonar_chk.set_pressed_no_signal(sel_sonar)
+	if _usv_weather_opt != null:
+		for i in range(_usv_weather_opt.item_count):
+			if str(_usv_weather_opt.get_item_metadata(i)) == sel_wx:
+				_usv_weather_opt.select(i); break
+	if _usv_time_opt != null:
+		for i in range(_usv_time_opt.item_count):
+			if str(_usv_time_opt.get_item_metadata(i)) == sel_tm:
+				_usv_time_opt.select(i); break
+	if _usv_support_opt != null:
+		for i in range(_usv_support_opt.item_count):
+			if str(_usv_support_opt.get_item_metadata(i)) == sel_sup:
+				_usv_support_opt.select(i); break
+	if _usv_spec_lbl != null:
+		var prop_tr: String = "Su Jeti 280N (2.5× itki)" if ucfg.propulsion_type == "waterjet" else ("2× M200 Katamaran (96N)" if ucfg.variant_id == "blueboat" else "2× Degz Utras (%dN)" % int(ucfg.max_thrust_fwd_n))
+		var load_note: String = ucfg.get_rov_compatibility_note_tr(_active_cfg.dry_mass_kg) if sel_carry else "Solo Tekne Modu: ROV yükü yok (maks hız & slalom pisti)."
+		_usv_spec_lbl.text = "%s\nİtki: %s  ·  Azami Hız: %.1f kt\n%s" % [
+			ucfg.payload_role_tr, prop_tr, ucfg.max_speed_mps * 1.94384, load_note
+		]
+	if _usv_preview_active:
+		var pinfo: Dictionary = _build_usv_preview_config_from_session()
+		if str(pinfo["sig"]) != _usv_preview_sig:
+			_rebuild_usv_preview()
+	_suppress_usv_sync = false
+
+
+func _on_usv_variant_picked(idx: int) -> void:
+	if _suppress_usv_sync or _usv_variant_opt == null: return
+	var vid: String = str(_usv_variant_opt.get_item_metadata(idx))
+	var gs: Node = get_node_or_null("/root/GameSession")
+	if gs != null and gs.has_method("set_usv_selection"):
+		gs.call("set_usv_selection", vid, str(gs.get("selected_usv_livery")), bool(gs.get("selected_usv_bow_cam")), str(gs.get("selected_usv_support_mode")))
+	if _usv_preview_active:
+		_rebuild_usv_preview()
+		console.focus_vehicle()
+	_sync_ui_from_config()
+
+
+func _on_usv_livery_picked(idx: int) -> void:
+	if _suppress_usv_sync or _usv_livery_opt == null: return
+	var lid: String = str(_usv_livery_opt.get_item_metadata(idx))
+	var gs: Node = get_node_or_null("/root/GameSession")
+	if gs != null and gs.has_method("set_usv_selection"):
+		gs.call("set_usv_selection", str(gs.get("selected_usv_variant")), lid, bool(gs.get("selected_usv_bow_cam")), str(gs.get("selected_usv_support_mode")))
+	if _usv_preview_active:
+		_rebuild_usv_preview()
+	_sync_ui_from_config()
+
+
+func _on_usv_support_picked(idx: int) -> void:
+	if _suppress_usv_sync or _usv_support_opt == null: return
+	var sup: String = str(_usv_support_opt.get_item_metadata(idx))
+	var gs: Node = get_node_or_null("/root/GameSession")
+	if gs != null and gs.has_method("set_usv_selection"):
+		gs.call("set_usv_selection", str(gs.get("selected_usv_variant")), str(gs.get("selected_usv_livery")), bool(gs.get("selected_usv_bow_cam")), sup)
+	_sync_ui_from_config()
+
+
+func _on_tether_len_preset_picked(idx: int) -> void:
+	if _suppress_usv_sync or _tether_len_preset_opt == null: return
+	var pk: String = str(_tether_len_preset_opt.get_item_metadata(idx))
+	var gs: Node = get_node_or_null("/root/GameSession")
+	if gs != null and gs.has_method("set_tether_length_preset"):
+		var cm: float = _tether_len_custom_spin.value if _tether_len_custom_spin != null else 50.0
+		gs.call("set_tether_length_preset", pk, cm)
+	_sync_ui_from_config()
+
+
+func _on_usv_cable_preset_picked(idx: int) -> void:
+	if _suppress_usv_sync or _usv_cable_preset_opt == null: return
+	var pk: String = str(_usv_cable_preset_opt.get_item_metadata(idx))
+	var gs: Node = get_node_or_null("/root/GameSession")
+	if gs != null and gs.has_method("set_tether_length_preset"):
+		var cm: float = _usv_cable_custom_spin.value if _usv_cable_custom_spin != null else 50.0
+		gs.call("set_tether_length_preset", pk, cm)
+	_sync_ui_from_config()
+
+
+func _on_tether_len_custom_changed(val: float) -> void:
+	if _suppress_usv_sync: return
+	var gs: Node = get_node_or_null("/root/GameSession")
+	if gs != null and gs.has_method("set_tether_length_preset"):
+		gs.call("set_tether_length_preset", "custom", val)
+	_sync_ui_from_config()
+
+
+func _update_depth_budget(sid: String, gs: Node) -> void:
+	if _depth_warn_lbl == null:
+		return
+	_depth_warn_lbl.visible = sid == "abisal_cukur"
+	if not _depth_warn_lbl.visible:
+		return
+	var mf := EnvironmentAssetLoader.get_site_manifest(sid)
+	var cable_m := float(UnderwaterWorld.get_dive_site_meta(sid)["max_tether_m"])
+	var last := Vector3.ZERO
+	var route := 0.0
+	# Estimate cable along the survey waypoints. Actual line length depends on slack and snags.
+	var points: Array = [mf["tether_anchor"]]
+	points.append_array(mf["waypoints"])
+	points.append(mf["interactable_spawns"]["blackbox_340m"])
+	for i in range(points.size()):
+		var p: Array = points[i]
+		var here := Vector3(p[0],p[1],p[2])
+		if i > 0:
+			route += last.distance_to(here)
+		last = here
+	var off := TetherSim.TETHER_SUSPENDED or (gs != null and str(gs.get("tether_mode")) == "off")
+	var cable := "Kablo kapalı" if off else "Kablo %.0f m · Rota ≈%.0f m · Pay ≈%.0f m" % [cable_m,route,cable_m-route]
+	_depth_warn_lbl.tooltip_text = "Kablo tahmini kara kutuya giden rota içindir. Gevşeklik ve dolanma payı azaltır.\nİkinci basamakta 190 m’ye inmeden önce bazalt kemeri kuzeye doğru geçin."
+	var limit := _active_cfg.crush_depth_m
+	var safe := limit * 0.95 > 345.0
+	_depth_warn_lbl.add_theme_color_override("font_color",Color("68dec6") if safe else CockpitTheme.RED_BRIGHT)
+	_depth_warn_lbl.text = "Hazne %.0f m · Dip 345 m\n%s\n%s" % [limit,cable,"105 m turkuaz · 215 m sarı · 345 m mor" if safe else "Sızıntı riski! ATLAS-8 (400 m) seçin."]
 
 
 func _sync_damage_banner() -> void:
@@ -828,6 +1621,7 @@ func _sync_damage_banner() -> void:
 	if _status_lbl == null or gs == null:
 		return
 	_status_lbl.text = str(gs.call("get_status_summary_tr"))
+	_status_lbl.tooltip_text = _status_lbl.text
 	var needs_fix: bool = bool(gs.call("has_damage_or_drain"))
 	_status_lbl.add_theme_color_override("font_color", CockpitTheme.RED_BRIGHT if needs_fix else CockpitTheme.GREEN_BRIGHT)
 	if _repair_btn != null:
@@ -835,7 +1629,8 @@ func _sync_damage_banner() -> void:
 
 
 func _rebuild_rov_and_rack() -> void:
-	_active_cfg.sync_assembly_hydrostatics(_active_cfg.water_density)
+	if not _active_cfg.manual_hydrostatic_override:
+		_active_cfg.sync_assembly_hydrostatics(_active_cfg.water_density)
 	var gs: Node = get_node_or_null("/root/GameSession")
 	if gs != null:
 		gs.call("set_active_config", _active_cfg)
@@ -852,20 +1647,103 @@ func _rebuild_rov_and_rack() -> void:
 
 func _on_variant_picked(idx: int) -> void:
 	var vid: String = str(_variant_opt.get_item_metadata(idx))
-	_active_cfg = ROVConfig.create_by_variant(vid)
+	if vid == "__custom_cad__":
+		return
+	var gs: Node = get_node_or_null("/root/GameSession")
+	if gs != null:
+		gs.call("repair_and_recharge")
+	var cable := _active_cfg.tether_type
+	var wired := _active_cfg.tether_enabled
+	if vid.begins_with("custom::"):
+		var dpath: String = vid.trim_prefix("custom::")
+		var loaded: ROVConfig = ROVConfig.load_from_file(dpath)
+		if loaded == null:
+			_sync_ui_from_config()
+			return
+		loaded.custom_design_path = dpath
+		_active_cfg = loaded
+		_active_cfg.tether_type = cable
+		_active_cfg.tether_enabled = wired
+		if gs != null and gs.has_method("remember_custom_design"):
+			gs.call("remember_custom_design", dpath, true)
+	else:
+		_active_cfg = ROVConfig.create_by_variant(vid)
+		_active_cfg.tether_type = cable
+		_active_cfg.tether_enabled = wired
+		if gs != null and gs.has_method("remember_builtin_variant"):
+			gs.call("remember_builtin_variant", vid)
+	_rebuild_rov_and_rack()
+	if _active_cam_key == "vehicle" and not in_test_tank:
+		console.focus_vehicle()
+	_sync_damage_banner()
+
+
+func _on_enclosure_picked(idx: int) -> void:
+	var enc_id: String = str(_enclosure_opt.get_item_metadata(idx))
+	if enc_id == "atlas_400" and _active_cfg.variant_id != "atlas8":
+		return
+	if not HydrostaticAssemblySolver.ENCLOSURE_PRESETS.has(enc_id):
+		return
+	_active_cfg.enclosure = (HydrostaticAssemblySolver.ENCLOSURE_PRESETS[enc_id] as Dictionary).duplicate(true)
+	_active_cfg.crush_depth_m = float(_active_cfg.enclosure.get("crush_depth_m", 100.0))
+	_active_cfg.manual_hydrostatic_override = false
+	_rebuild_rov_and_rack()
+
+
+func _on_batt_drain_picked(idx: int) -> void:
+	var sc: float = float(_batt_drain_opt.get_item_metadata(idx))
+	var gs: Node = get_node_or_null("/root/GameSession")
+	if gs != null:
+		gs.call("set_battery_drain_scale", sc)
+
+
+func _on_tether_mode_picked(idx: int) -> void:
+	var tm: String = str(_tether_mode_opt.get_item_metadata(idx))
+	var gs: Node = get_node_or_null("/root/GameSession")
+	if gs != null:
+		gs.call("set_tether_mode", tm)
+	_active_cfg.tether_enabled = (tm != "off")
+	if _tether_type_opt != null:
+		_tether_type_opt.visible = (not TetherSim.TETHER_SUSPENDED) and (tm != "off")
+	if _tether_len_box != null:
+		_tether_len_box.visible = (not TetherSim.TETHER_SUSPENDED) and (tm != "off")
+	if gs != null:
+		gs.call("set_active_config", _active_cfg)
+		_update_depth_budget(str(gs.get("selected_site_id")),gs)
+	console.sync()
+
+
+func _on_tether_type_picked(idx: int) -> void:
+	_active_cfg.tether_type = str(_tether_type_opt.get_item_metadata(idx))
+	var gs := get_node_or_null("/root/GameSession")
+	if gs != null:
+		gs.call("set_pref","tether_type",_active_cfg.tether_type)
 	_rebuild_rov_and_rack()
 
 
 func _on_kit_picked(idx: int) -> void:
 	var kit_id: String = str(_kit_opt.get_item_metadata(idx))
 	if kit_id == "custom":
+		_sync_ui_from_config()
+		if console.tabs[5].visible:
+			console.show_page(5)
 		return
-	_active_cfg.apply_equipment_kit(kit_id)
-	_rebuild_rov_and_rack()
+	_active_cfg.apply_equipment_kit(kit_id, true)
+	# Strip accessories that have no physical slot on compact built-in hulls (e.g. MANTIS-4)
+	if not _is_front_tool_supported(_active_cfg.get_front_tool_id()):
+		_active_cfg.set_front_tool("none")
+	for acc_k in ["has_sonar", "has_dvl", "has_altimeter", "has_lasers", "extra_battery"]:
+		if not _is_accessory_supported(acc_k):
+			_active_cfg.accessories[acc_k] = false
+	_active_cfg.sync_legacy_accessory_flags()
+	_refresh_equipment_balance()
 
 
 func _on_tool_picked(idx: int) -> void:
 	var new_key: String = str(_tool_opt.get_item_metadata(idx))
+	if not _is_front_tool_supported(new_key):
+		_sync_ui_from_config()
+		return
 	var cur_key: String = _active_cfg.get_front_tool_id()
 	if cur_key != "none" and new_key != "none" and cur_key != new_key and _slot_conflict_dlg != null:
 		_pending_tool_key = new_key
@@ -876,13 +1754,31 @@ func _on_tool_picked(idx: int) -> void:
 
 
 func _apply_front_tool(tool_key: String) -> void:
+	if not _is_front_tool_supported(tool_key):
+		_sync_ui_from_config()
+		return
 	_active_cfg.set_front_tool(tool_key)
-	_rebuild_rov_and_rack()
+	_refresh_equipment_balance()
 
 
 func _on_acc_toggle(key: String, val: bool) -> void:
+	if val and not _is_accessory_supported(key):
+		_sync_ui_from_config()
+		return
 	_active_cfg.accessories[key] = val
-	_rebuild_rov_and_rack()
+	if not val:
+		var mounts: Dictionary = _active_cfg.accessories.get("mount_layout",{}).duplicate(true)
+		if mounts.erase(key.trim_prefix("has_")):
+			_active_cfg.apply_mount_layout(mounts)
+	_refresh_equipment_balance()
+
+
+func _refresh_equipment_balance() -> void:
+	# Only balance after unsupported accessories have been filtered out.
+	if _active_cfg.auto_balance_on_equip and not _active_cfg.manual_hydrostatic_override:
+		_on_auto_balance()
+	else:
+		_rebuild_rov_and_rack()
 
 
 func _on_auto_balance() -> void:
@@ -890,6 +1786,7 @@ func _on_auto_balance() -> void:
 	_rebuild_rov_and_rack()
 	if _status_lbl != null:
 		_status_lbl.text = str(res.get("summary_tr", "Oto dengeleme tamamlandı"))
+		_status_lbl.tooltip_text = _status_lbl.text
 
 
 func _on_site_picked(idx: int) -> void:
@@ -898,16 +1795,38 @@ func _on_site_picked(idx: int) -> void:
 	var gs: Node = get_node_or_null("/root/GameSession")
 	if gs != null:
 		gs.call("set_selected_site", sid, int(meta.get("default_profile", 0)))
-	_saved_site_water_density = float(EnvironmentAssetLoader.get_site_manifest(sid).get("water_density_kg_m3", 1025.0))
+	_saved_site_water_density = float(EnvironmentAssetLoader.get_site_manifest(sid).get("water_density_kg_m3", UnderwaterWorld.get_environment_water_density(int(meta["default_profile"]))))
 	if not in_test_tank:
 		_active_cfg.water_density = _saved_site_water_density
 	_rebuild_rov_and_rack()
 
 
 func _on_env_picked(idx: int) -> void:
+	var prof_id: int = _env_opt.get_item_id(idx) if _env_opt != null else idx
 	var gs: Node = get_node_or_null("/root/GameSession")
 	if gs != null:
-		gs.set("selected_env_profile", idx)
+		gs.set("selected_env_profile", prof_id)
+	_saved_site_water_density = UnderwaterWorld.get_environment_water_density(prof_id)
+	if not in_test_tank and _active_cfg != null:
+		_active_cfg.water_density = _saved_site_water_density
+		if not _active_cfg.manual_hydrostatic_override:
+			_active_cfg.sync_assembly_hydrostatics(_active_cfg.water_density)
+		if rov != null:
+			rov.config.water_density = _active_cfg.water_density
+			rov.refresh_hydrostatics_live()
+	_sync_ui_from_config()
+
+
+func _on_open_advanced_workshop() -> void:
+	if in_test_tank:
+		_place_rov_on_bench()
+	var gs: Node = get_node_or_null("/root/GameSession")
+	var sm: Node = get_node_or_null("/root/SceneManager")
+	if gs != null:
+		gs.set_meta("open_workshop_on_enter", true)
+		gs.call("set_active_config", _active_cfg)
+		if sm != null:
+			sm.call("go_to_dive", str(gs.get("selected_site_id")), int(gs.get("selected_env_profile")), _active_cfg)
 
 
 func _on_repair_pressed() -> void:
@@ -928,13 +1847,16 @@ func _on_launch_dive() -> void:
 	if gs != null:
 		gs.call("set_active_config", _active_cfg)
 		if sm != null:
+			gs.set_meta("hangar_mission", console.mission.get_selected_id())
 			sm.call("go_to_dive", str(gs.get("selected_site_id")), int(gs.get("selected_env_profile")), _active_cfg)
 
 
 func _start_mavlink_if_needed() -> void:
 	var mav: Node = get_node_or_null("/root/MAVLinkBridge")
-	if mav != null and not bool(mav.get("enabled")):
-		if not OS.get_cmdline_user_args().has("--mavlink-off"):
-			mav.call("start_bridge", "127.0.0.1", 14550, 14555)
-			if rov != null:
-				mav.get("params").call("sync_from_rov", rov)
+	if mav != null:
+		mav.set("is_in_workshop", true)
+		if not bool(mav.get("enabled")):
+			if not OS.get_cmdline_user_args().has("--mavlink-off"):
+				mav.call("start_bridge", "127.0.0.1", 14550, 14555)
+				if rov != null:
+					mav.get("params").call("sync_from_rov", rov)

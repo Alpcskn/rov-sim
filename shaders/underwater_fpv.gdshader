@@ -1,5 +1,7 @@
 shader_type canvas_item;
 
+uniform vec2 preview_size = vec2(320.0, 180.0);
+
 uniform float depth_m : hint_range(0.0, 80.0) = 2.0;
 uniform float turbidity : hint_range(0.0, 1.0) = 0.14;
 uniform bool isp_correction = false;
@@ -77,5 +79,8 @@ void fragment() {
 
 	float vig = 1.0 - r2 * 0.16;
 	col *= clamp(vig, 0.84, 1.0);
-	COLOR = vec4(clamp(col, 0.0, 1.0), 1.0);
+	// Clip the image itself to the inside of the rounded picture-in-picture frame.
+	vec2 corner = abs(UV - 0.5) * preview_size - 0.5 * preview_size + vec2(12.0);
+	float mask = 1.0 - smoothstep(11.25, 12.25, length(max(corner, vec2(0.0))));
+	COLOR = vec4(clamp(col, 0.0, 1.0), mask);
 }

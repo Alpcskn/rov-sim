@@ -62,6 +62,7 @@ func _ready() -> void:
 	layer = 47
 	visible = false
 	_build_ui()
+	CockpitTheme.disable_focus_tree(self)
 
 
 func set_dive_locked(locked: bool) -> void:
@@ -193,7 +194,8 @@ func _build_ui() -> void:
 	card.anchor_top = 0.05
 	card.anchor_right = 0.93
 	card.anchor_bottom = 0.95
-	CockpitTheme.style_cockpit_glass(card, "neutral", 14)
+	CockpitTheme.style_cockpit_glass(card, "cyan", 14)
+	CockpitTheme.attach_corner_frame(card, Color(0.34, 0.84, 0.97, 0.72), 12.0, 1.7)
 	_root.add_child(card)
 
 	var main_v := VBoxContainer.new()
@@ -207,7 +209,7 @@ func _build_ui() -> void:
 
 	var accent := ColorRect.new()
 	accent.custom_minimum_size = Vector2(5, 28)
-	accent.color = CockpitTheme.RED_BRIGHT
+	accent.color = CockpitTheme.OCEAN_CYAN
 	hdr.add_child(accent)
 
 	var title := Label.new()

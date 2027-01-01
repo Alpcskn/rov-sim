@@ -1,0 +1,6 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/main_menu_showcase.gd" id="1_mm"]
+
+[node name="MainMenuShowcase" type="Node3D"]
+script = ExtResource("1_mm")

@@ -51,10 +51,12 @@ func _build_ui() -> void:
 	# LEFT PANEL: Loader, Firmware Identity, Mixer Mode & Live Virtual Stick Tester
 	var left_panel := PanelContainer.new()
 	left_panel.set_anchors_preset(Control.PRESET_LEFT_WIDE)
-	left_panel.offset_top = 54.0
+	left_panel.offset_top = 56.0
 	left_panel.offset_bottom = -28.0
-	left_panel.offset_right = 370.0
-	CockpitTheme.style_cockpit_glass(left_panel, "neutral", 8)
+	left_panel.offset_left = 10.0
+	left_panel.offset_right = 374.0
+	CockpitTheme.style_cockpit_glass(left_panel, "cyan", 8)
+	CockpitTheme.attach_corner_frame(left_panel, Color(0.34, 0.84, 0.97, 0.68), 10.0, 1.6)
 	add_child(left_panel)
 
 	var lscroll := ScrollContainer.new()
@@ -71,7 +73,7 @@ func _build_ui() -> void:
 
 	var btn_load_fw := Button.new()
 	btn_load_fw.text = "📂 .param / .apj / .hex / .bin / .cpp / .lua Yükle"
-	CockpitTheme.style_action_button(btn_load_fw, "red")
+	CockpitTheme.style_ocean_button(btn_load_fw, "gold")
 	btn_load_fw.pressed.connect(func(): _fw_dialog.popup_centered(Vector2i(820, 520)))
 	lv.add_child(btn_load_fw)
 
@@ -183,10 +185,12 @@ func _build_ui() -> void:
 	# RIGHT PANEL: Editable N x 6 Factor Matrix + 7-Check Validator Report + Exporters
 	var right_panel := PanelContainer.new()
 	right_panel.set_anchors_preset(Control.PRESET_RIGHT_WIDE)
-	right_panel.offset_top = 54.0
+	right_panel.offset_top = 56.0
 	right_panel.offset_bottom = -28.0
-	right_panel.offset_left = -476.0
-	CockpitTheme.style_cockpit_glass(right_panel, "red", 8)
+	right_panel.offset_left = -480.0
+	right_panel.offset_right = -10.0
+	CockpitTheme.style_cockpit_glass(right_panel, "cyan", 8)
+	CockpitTheme.attach_corner_frame(right_panel, Color(0.34, 0.84, 0.97, 0.68), 10.0, 1.6)
 	add_child(right_panel)
 
 	var rscroll := ScrollContainer.new()
@@ -448,7 +452,7 @@ func _rebuild_matrix_table() -> void:
 
 		for c_i in range(6):
 			var sp := SpinBox.new()
-			sp.min_value = -2.0; sp.max_value = 2.0; sp.step = 0.05
+			sp.min_value = -2.0; sp.max_value = 2.0; sp.step = 0.001
 			sp.custom_minimum_size = Vector2(40, 22)
 			sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			sp.alignment = HORIZONTAL_ALIGNMENT_CENTER

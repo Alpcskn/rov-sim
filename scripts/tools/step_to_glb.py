@@ -320,7 +320,7 @@ def write_multipart_glb(parts: List[Dict], out_glb_path: str) -> None:
 
     bin_blob = b"".join(bin_chunks)
     gltf = {
-        "asset": {"version": "2.0", "generator": "ROVLab step_to_glb.py v3"},
+        "asset": {"version": "2.0", "generator": "ROVLab step_to_glb.py v4"},
         "scene": 0,
         "scenes": [{"name": "STEP_Assembly", "nodes": root_node_indices}],
         "nodes": nodes,
@@ -488,11 +488,47 @@ def _split_top_level(args_str: str) -> List[str]:
     return out
 
 
+def _decode_iso10303_string(s: str) -> str:
+    """Decode ISO 10303-21 escape sequences (\\X\\, \\X2\\, \\X4\\) and clean control whitespace."""
+    if "\\" in s:
+        def _repl_x4(m: re.Match) -> str:
+            hx = re.sub(r"\s+", "", m.group(1))
+            if not hx or len(hx) % 8 != 0:
+                return ""
+            try:
+                return bytes.fromhex(hx).decode("utf-32-be", errors="replace")
+            except ValueError:
+                return ""
+
+        def _repl_x2(m: re.Match) -> str:
+            hx = re.sub(r"\s+", "", m.group(1))
+            if not hx or len(hx) % 4 != 0:
+                return ""
+            try:
+                return bytes.fromhex(hx).decode("utf-16-be", errors="replace")
+            except ValueError:
+                return ""
+
+        def _repl_x1(m: re.Match) -> str:
+            try:
+                return bytes([int(m.group(1), 16)]).decode("latin-1", errors="replace")
+            except ValueError:
+                return ""
+
+        s = re.sub(r"\\X4\\(.*?)\\X0\\", _repl_x4, s, flags=re.DOTALL | re.IGNORECASE)
+        s = re.sub(r"\\X2\\(.*?)\\X0\\", _repl_x2, s, flags=re.DOTALL | re.IGNORECASE)
+        s = re.sub(r"\\X\\([0-9A-Fa-f]{2})", _repl_x1, s, flags=re.IGNORECASE)
+    s = s.replace("''", "'")
+    s = re.sub(r"[\r\n\t]+", " ", s)
+    s = re.sub(r" {2,}", " ", s)
+    return s.strip()
+
+
 def _unquote(s: str) -> str:
     s = s.strip()
     if len(s) >= 2 and s[0] == "'" and s[-1] == "'":
-        return s[1:-1]
-    return s
+        s = s[1:-1]
+    return _decode_iso10303_string(s)
 
 
 def _parse_refs(s: str) -> List[int]:
@@ -545,6 +581,542 @@ def _sample_circle_points(center, axis_z, ref_x, radius: float, p_start, p_end, 
             center[2] + x[2] * ca + y[2] * sa,
         ))
     return pts
+
+
+def _sample_ellipse_points(center, axis_z, ref_x, r_major: float, r_minor: float, p_start, p_end, same_sense: bool, segs: int = 16):
+    z = _vec_norm(axis_z)
+    proj = _vec_dot(ref_x, z)
+    x_raw = _vec_sub(ref_x, _vec_scale(z, proj))
+    if math.sqrt(_vec_dot(x_raw, x_raw)) < 1e-8:
+        fallback = (1.0, 0.0, 0.0) if abs(z[0]) < 0.9 else (0.0, 1.0, 0.0)
+        x_raw = _vec_cross(fallback, z)
+    x = _vec_norm(x_raw)
+    y = _vec_norm(_vec_cross(z, x))
+    rmaj = max(1e-7, r_major)
+    rmin = max(1e-7, r_minor)
+
+    def angle_of(pt):
+        d = _vec_sub(pt, center)
+        return math.atan2(_vec_dot(d, y) / rmin, _vec_dot(d, x) / rmaj)
+
+    a0 = angle_of(p_start)
+    a1 = angle_of(p_end)
+    full = math.sqrt(sum((p_start[k] - p_end[k]) ** 2 for k in range(3))) < max(1e-5, max(rmaj, rmin) * 1e-4)
+    if full:
+        sweep = 2.0 * math.pi if same_sense else -2.0 * math.pi
+        steps = segs
+    else:
+        if same_sense:
+            sweep = a1 - a0
+            while sweep <= 1e-6:
+                sweep += 2.0 * math.pi
+        else:
+            sweep = a1 - a0
+            while sweep >= -1e-6:
+                sweep -= 2.0 * math.pi
+        steps = max(4, int(round(abs(sweep) / (2.0 * math.pi) * segs)))
+
+    pts = []
+    for k in range(steps):
+        ang = a0 + sweep * (float(k) / float(steps))
+        ca, sa = math.cos(ang) * r_major, math.sin(ang) * r_minor
+        pts.append((
+            center[0] + x[0] * ca + y[0] * sa,
+            center[1] + x[1] * ca + y[1] * sa,
+            center[2] + x[2] * ca + y[2] * sa,
+        ))
+    return pts
+
+
+def _eval_bspline_point(
+    t: float,
+    degree: int,
+    ctrl_pts: List[Tuple[float, float, float]],
+    knots: List[float],
+    weights: Optional[List[float]] = None,
+) -> Tuple[float, float, float]:
+    """Evaluate a B-Spline / NURBS curve at parameter t via Cox-de Boor recursion."""
+    n = len(ctrl_pts)
+    if n == 0:
+        return (0.0, 0.0, 0.0)
+    if n == 1:
+        return ctrl_pts[0]
+    p = min(degree, n - 1)
+    if len(knots) < n + p + 1:
+        # Uniform fallback clamping
+        knots = [0.0] * (p + 1) + [float(i) for i in range(1, n - p)] + [float(max(1, n - p))] * (p + 1)
+
+    t_min = knots[p]
+    t_max = knots[n]
+    t = max(t_min, min(t_max, t))
+
+    # Find knot span k such that knots[k] <= t < knots[k+1]
+    if abs(t - t_max) <= 1e-12:
+        k = n - 1
+    else:
+        k = p
+        for idx in range(p, n):
+            if knots[idx] <= t < knots[idx + 1]:
+                k = idx
+                break
+
+    # De Boor algorithm in homogeneous coordinates when rational
+    d_pts = []
+    for j in range(p + 1):
+        ci = max(0, min(n - 1, k - p + j))
+        pt = ctrl_pts[ci]
+        w = weights[ci] if (weights is not None and ci < len(weights)) else 1.0
+        d_pts.append([pt[0] * w, pt[1] * w, pt[2] * w, w])
+
+    for r in range(1, p + 1):
+        for j in range(p, r - 1, -1):
+            ki = k - p + j
+            denom = knots[ki + p + 1 - r] - knots[ki]
+            alpha = 0.0 if abs(denom) < 1e-12 else (t - knots[ki]) / denom
+            d_pts[j][0] = (1.0 - alpha) * d_pts[j - 1][0] + alpha * d_pts[j][0]
+            d_pts[j][1] = (1.0 - alpha) * d_pts[j - 1][1] + alpha * d_pts[j][1]
+            d_pts[j][2] = (1.0 - alpha) * d_pts[j - 1][2] + alpha * d_pts[j][2]
+            d_pts[j][3] = (1.0 - alpha) * d_pts[j - 1][3] + alpha * d_pts[j][3]
+
+    w_out = d_pts[p][3]
+    if abs(w_out) < 1e-12:
+        return ctrl_pts[max(0, min(n - 1, k))]
+    return (d_pts[p][0] / w_out, d_pts[p][1] / w_out, d_pts[p][2] / w_out)
+
+
+def _signed_area_2d(poly: List[Tuple[float, float]]) -> float:
+    a = 0.0
+    n = len(poly)
+    for i in range(n):
+        x0, y0 = poly[i]
+        x1, y1 = poly[(i + 1) % n]
+        a += x0 * y1 - x1 * y0
+    return 0.5 * a
+
+
+def _point_in_tri_2d(p, a, b, c) -> bool:
+    def _s(p1, p2, p3):
+        return (p1[0] - p3[0]) * (p2[1] - p3[1]) - (p2[0] - p3[0]) * (p1[1] - p3[1])
+    d1 = _s(p, a, b)
+    d2 = _s(p, b, c)
+    d3 = _s(p, c, a)
+    has_neg = (d1 < -1e-9) or (d2 < -1e-9) or (d3 < -1e-9)
+    has_pos = (d1 > 1e-9) or (d2 > 1e-9) or (d3 > 1e-9)
+    return not (has_neg and has_pos)
+
+
+def _bridge_hole_into_outer_2d(
+    outer: List[Tuple[float, float, int]],
+    hole: List[Tuple[float, float, int]],
+) -> List[Tuple[float, float, int]]:
+    """Eberly's algorithm to bridge a CW hole polygon into a CCW outer polygon."""
+    m_idx = max(range(len(hole)), key=lambda i: hole[i][0])
+    mx, my, _ = hole[m_idx]
+
+    # Ray cast from M in +X direction against outer edges
+    best_x = float("inf")
+    best_edge = -1
+    n_out = len(outer)
+    for i in range(n_out):
+        ax, ay, _ = outer[i]
+        bx, by, _ = outer[(i + 1) % n_out]
+        if (ay <= my <= by) or (by <= my <= ay):
+            if abs(by - ay) < 1e-12:
+                if max(ax, bx) >= mx:
+                    ix = max(mx, min(ax, bx))
+                    if ix < best_x:
+                        best_x = ix
+                        best_edge = i
+            else:
+                t = (my - ay) / (by - ay)
+                if 0.0 <= t <= 1.0:
+                    ix = ax + t * (bx - ax)
+                    if ix >= mx - 1e-9 and ix < best_x:
+                        best_x = ix
+                        best_edge = i
+
+    if best_edge < 0:
+        # Fallback: closest outer vertex to M
+        p_idx = min(range(n_out), key=lambda i: (outer[i][0] - mx) ** 2 + (outer[i][1] - my) ** 2)
+    else:
+        a = outer[best_edge]
+        b = outer[(best_edge + 1) % n_out]
+        # Candidate visible vertex P = higher-x endpoint of hit edge
+        p_idx = best_edge if a[0] >= b[0] else (best_edge + 1) % n_out
+        if abs(best_x - a[0]) < 1e-9 and abs(my - a[1]) < 1e-9:
+            p_idx = best_edge
+        else:
+            px, py, _ = outer[p_idx]
+            inter_pt = (best_x, my)
+            tri_m = (mx, my)
+            tri_p = (px, py)
+            # Check for reflex outer vertices strictly inside triangle (M, I, P)
+            best_ang = float("inf")
+            cand_p = p_idx
+            for i in range(n_out):
+                if i == p_idx:
+                    continue
+                prev_v = outer[(i - 1) % n_out]
+                cur_v = outer[i]
+                next_v = outer[(i + 1) % n_out]
+                # Reflex in CCW polygon if cross <= 0
+                cross = (cur_v[0] - prev_v[0]) * (next_v[1] - cur_v[1]) - (cur_v[1] - prev_v[1]) * (next_v[0] - cur_v[0])
+                if cross > 1e-9:
+                    continue
+                cp = (cur_v[0], cur_v[1])
+                if _point_in_tri_2d(cp, tri_m, inter_pt, tri_p):
+                    ang = abs(math.atan2(cp[1] - my, cp[0] - mx))
+                    if ang < best_ang:
+                        best_ang = ang
+                        cand_p = i
+            p_idx = cand_p
+
+    # Splice hole into outer
+    hole_rot = hole[m_idx:] + hole[:m_idx] + [hole[m_idx]]
+    return outer[: p_idx + 1] + hole_rot + [outer[p_idx]] + outer[p_idx + 1 :]
+
+
+def _ear_clip_2d(poly: List[Tuple[float, float, int]]) -> List[Tuple[int, int, int]]:
+    """Robust ear-clipping triangulation returning index triples into original vertex list."""
+    work = list(poly)
+    tris: List[Tuple[int, int, int]] = []
+    # Remove consecutive duplicate 2D points
+    cleaned = []
+    for item in work:
+        if not cleaned or (cleaned[-1][0] - item[0]) ** 2 + (cleaned[-1][1] - item[1]) ** 2 > 1e-14:
+            cleaned.append(item)
+    if len(cleaned) >= 2 and (cleaned[0][0] - cleaned[-1][0]) ** 2 + (cleaned[0][1] - cleaned[-1][1]) ** 2 <= 1e-14:
+        cleaned.pop()
+    work = cleaned
+
+    guard = 0
+    max_guard = max(16, len(work) * 6)
+    while len(work) > 3 and guard < max_guard:
+        guard += 1
+        ear_found = False
+        n = len(work)
+        for i in range(n):
+            a = work[(i - 1) % n]
+            b = work[i]
+            c = work[(i + 1) % n]
+            cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+            if cross <= 1e-11:
+                continue
+            a2, b2, c2 = (a[0], a[1]), (b[0], b[1]), (c[0], c[1])
+            contains_any = False
+            for j in range(n):
+                if j == i or j == (i - 1) % n or j == (i + 1) % n:
+                    continue
+                pj = work[j]
+                if pj[2] == a[2] or pj[2] == b[2] or pj[2] == c[2]:
+                    continue
+                if _point_in_tri_2d((pj[0], pj[1]), a2, b2, c2):
+                    contains_any = True
+                    break
+            if not contains_any:
+                tris.append((a[2], b[2], c[2]))
+                work.pop(i)
+                ear_found = True
+                break
+        if not ear_found:
+            # Relaxed fallback for nearly-collinear vertices
+            for i in range(n):
+                a = work[(i - 1) % n]
+                b = work[i]
+                c = work[(i + 1) % n]
+                cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+                if cross >= -1e-9:
+                    if abs(cross) > 1e-12:
+                        tris.append((a[2], b[2], c[2]))
+                    work.pop(i)
+                    ear_found = True
+                    break
+            if not ear_found:
+                break
+    if len(work) == 3:
+        tris.append((work[0][2], work[1][2], work[2][2]))
+    return tris
+
+
+def _bridge_two_loops_by_angle(
+    l0: List[Tuple[float, float, float]],
+    l1: List[Tuple[float, float, float]],
+    center: Tuple[float, float, float],
+    axis_z: Tuple[float, float, float],
+    ref_x: Tuple[float, float, float],
+    same_sense: bool,
+) -> List[Tuple]:
+    """Bridge two loops (possibly unequal vertex counts!) around a rotational axis."""
+    if len(l0) < 3 or len(l1) < 3:
+        return []
+    z = _vec_norm(axis_z)
+    proj = _vec_dot(ref_x, z)
+    x_raw = _vec_sub(ref_x, _vec_scale(z, proj))
+    if math.sqrt(_vec_dot(x_raw, x_raw)) < 1e-8:
+        fb = (1.0, 0.0, 0.0) if abs(z[0]) < 0.9 else (0.0, 1.0, 0.0)
+        x_raw = _vec_cross(fb, z)
+    x = _vec_norm(x_raw)
+    y = _vec_norm(_vec_cross(z, x))
+
+    # Fast exact path when vertex counts match
+    if len(l0) == len(l1) and len(l0) >= 4:
+        best_shift = 0
+        best_d = float("inf")
+        for sh in range(len(l1)):
+            d = sum((l0[0][k] - l1[sh][k]) ** 2 for k in range(3))
+            if d < best_d:
+                best_d = d
+                best_shift = sh
+        l1_al = l1[best_shift:] + l1[:best_shift]
+        d_fwd = sum((l0[1][k] - l1_al[1][k]) ** 2 for k in range(3))
+        d_rev = sum((l0[1][k] - l1_al[-1][k]) ** 2 for k in range(3))
+        if d_rev < d_fwd:
+            l1_al = [l1_al[0]] + list(reversed(l1_al[1:]))
+        tris = []
+        n = len(l0)
+        for i in range(n):
+            ni = (i + 1) % n
+            a, b, c, d_pt = l0[i], l0[ni], l1_al[ni], l1_al[i]
+            if same_sense:
+                tris.append((a, b, c))
+                tris.append((a, c, d_pt))
+            else:
+                tris.append((a, c, b))
+                tris.append((a, d_pt, c))
+        return tris
+
+    # Unequal loop lengths: align orientation and walk both loops by angular progress
+    def _ang(pt):
+        d = _vec_sub(pt, center)
+        return math.atan2(_vec_dot(d, y), _vec_dot(d, x))
+
+    def _signed_turn(loop):
+        total = 0.0
+        angs = [_ang(p) for p in loop]
+        for i in range(len(angs)):
+            da = angs[(i + 1) % len(angs)] - angs[i]
+            while da > math.pi:
+                da -= 2.0 * math.pi
+            while da < -math.pi:
+                da += 2.0 * math.pi
+            total += da
+        return total
+
+    a_loop = list(l0)
+    b_loop = list(l1)
+    if _signed_turn(a_loop) * _signed_turn(b_loop) < 0.0:
+        b_loop.reverse()
+
+    best_shift = min(range(len(b_loop)), key=lambda sh: sum((a_loop[0][k] - b_loop[sh][k]) ** 2 for k in range(3)))
+    b_loop = b_loop[best_shift:] + b_loop[:best_shift]
+
+    na, nb = len(a_loop), len(b_loop)
+    tris = []
+    ia, ib = 0, 0
+    while ia < na or ib < nb:
+        if ia >= na:
+            va = a_loop[0]
+            vb0 = b_loop[ib % nb]
+            vb1 = b_loop[(ib + 1) % nb]
+            tris.append((va, vb1, vb0) if same_sense else (va, vb0, vb1))
+            ib += 1
+        elif ib >= nb:
+            va0 = a_loop[ia % na]
+            va1 = a_loop[(ia + 1) % na]
+            vb = b_loop[0]
+            tris.append((va0, va1, vb) if same_sense else (va0, vb, va1))
+            ia += 1
+        else:
+            fa_next = float(ia + 1) / float(na)
+            fb_next = float(ib + 1) / float(nb)
+            va0 = a_loop[ia % na]
+            vb0 = b_loop[ib % nb]
+            if fa_next <= fb_next:
+                va1 = a_loop[(ia + 1) % na]
+                tris.append((va0, va1, vb0) if same_sense else (va0, vb0, va1))
+                ia += 1
+            else:
+                vb1 = b_loop[(ib + 1) % nb]
+                tris.append((va0, vb1, vb0) if same_sense else (va0, vb0, vb1))
+                ib += 1
+    return tris
+
+
+def _bridge_torus_loops(
+    l0: List[Tuple[float, float, float]],
+    l1: List[Tuple[float, float, float]],
+    center: Tuple[float, float, float],
+    axis_z: Tuple[float, float, float],
+    ref_x: Tuple[float, float, float],
+    major_r: float,
+    minor_r: float,
+    same_sense: bool,
+) -> List[Tuple]:
+    """Bridge two loops on a TOROIDAL_SURFACE with intermediate parametric rings for fillets."""
+    if len(l0) < 3 or len(l1) < 3:
+        return []
+    z = _vec_norm(axis_z)
+    proj = _vec_dot(ref_x, z)
+    x_raw = _vec_sub(ref_x, _vec_scale(z, proj))
+    if math.sqrt(_vec_dot(x_raw, x_raw)) < 1e-8:
+        fb = (1.0, 0.0, 0.0) if abs(z[0]) < 0.9 else (0.0, 1.0, 0.0)
+        x_raw = _vec_cross(fb, z)
+    x = _vec_norm(x_raw)
+    y = _vec_norm(_vec_cross(z, x))
+
+    # Align l1 start to l0 start and check if intermediate rings are useful
+    if len(l0) == len(l1) and len(l0) >= 4 and minor_r > 1e-5:
+        best_shift = min(range(len(l1)), key=lambda sh: sum((l0[0][k] - l1[sh][k]) ** 2 for k in range(3)))
+        l1_al = l1[best_shift:] + l1[:best_shift]
+        d_fwd = sum((l0[1][k] - l1_al[1][k]) ** 2 for k in range(3))
+        d_rev = sum((l0[1][k] - l1_al[-1][k]) ** 2 for k in range(3))
+        if d_rev < d_fwd:
+            l1_al = [l1_al[0]] + list(reversed(l1_al[1:]))
+
+        def _torus_uv(pt):
+            d = _vec_sub(pt, center)
+            dx, dy, dz = _vec_dot(d, x), _vec_dot(d, y), _vec_dot(d, z)
+            u = math.atan2(dy, dx)
+            rad = math.sqrt(dx * dx + dy * dy)
+            v = math.atan2(dz, rad - major_r)
+            return u, v
+
+        def _torus_pt(u, v):
+            cu, su = math.cos(u), math.sin(u)
+            cv, sv = math.cos(v), math.sin(v)
+            rho = major_r + minor_r * cv
+            return (
+                center[0] + x[0] * rho * cu + y[0] * rho * su + z[0] * minor_r * sv,
+                center[1] + x[1] * rho * cu + y[1] * rho * su + z[1] * minor_r * sv,
+                center[2] + x[2] * rho * cu + y[2] * rho * su + z[2] * minor_r * sv,
+            )
+
+        u0, v0 = _torus_uv(l0[0])
+        _, v1 = _torus_uv(l1_al[0])
+        dv = v1 - v0
+        while dv > math.pi:
+            dv -= 2.0 * math.pi
+        while dv < -math.pi:
+            dv += 2.0 * math.pi
+        rings_n = 3 if abs(dv) > 0.7 else (2 if abs(dv) > 0.35 else 1)
+        if rings_n > 1:
+            rings = [l0]
+            for rk in range(1, rings_n):
+                frac = float(rk) / float(rings_n)
+                ring = []
+                for i in range(len(l0)):
+                    ui, vi0 = _torus_uv(l0[i])
+                    _, vi1 = _torus_uv(l1_al[i])
+                    dvi = vi1 - vi0
+                    while dvi > math.pi:
+                        dvi -= 2.0 * math.pi
+                    while dvi < -math.pi:
+                        dvi += 2.0 * math.pi
+                    ring.append(_torus_pt(ui, vi0 + dvi * frac))
+                rings.append(ring)
+            rings.append(l1_al)
+            tris = []
+            for r_i in range(len(rings) - 1):
+                ra, rb = rings[r_i], rings[r_i + 1]
+                n = len(ra)
+                for i in range(n):
+                    ni = (i + 1) % n
+                    a, b, c, d_pt = ra[i], ra[ni], rb[ni], rb[i]
+                    if same_sense:
+                        tris.append((a, b, c))
+                        tris.append((a, c, d_pt))
+                    else:
+                        tris.append((a, c, b))
+                        tris.append((a, d_pt, c))
+            return tris
+
+    return _bridge_two_loops_by_angle(l0, l1, center, axis_z, ref_x, same_sense)
+
+
+def _triangulate_planar_loops(
+    loops: List[List[Tuple[float, float, float]]],
+    plane_n: Optional[Tuple[float, float, float]],
+    same_sense: bool,
+) -> List[Tuple]:
+    """Triangulate planar face with optional holes (loops[1:]) via Eberly bridging + ear clipping."""
+    if not loops:
+        return []
+    outer3 = list(loops[0])
+    if len(outer3) < 3:
+        return []
+
+    # Compute target normal
+    if plane_n is None:
+        nx, ny, nz = 0.0, 0.0, 0.0
+        n = len(outer3)
+        for i in range(n):
+            a = outer3[i]
+            b = outer3[(i + 1) % n]
+            nx += (a[1] - b[1]) * (a[2] + b[2])
+            ny += (a[2] - b[2]) * (a[0] + b[0])
+            nz += (a[0] - b[0]) * (a[1] + b[1])
+        mag = math.sqrt(nx * nx + ny * ny + nz * nz)
+        plane_n = (nx / mag, ny / mag, nz / mag) if mag > 1e-12 else (0.0, 0.0, 1.0)
+        if not same_sense:
+            plane_n = _vec_scale(plane_n, -1.0)
+
+    nrm = _vec_norm(plane_n)
+    fb = (1.0, 0.0, 0.0) if abs(nrm[0]) < 0.9 else (0.0, 1.0, 0.0)
+    u_ax = _vec_norm(_vec_cross(fb, nrm))
+    v_ax = _vec_norm(_vec_cross(nrm, u_ax))
+    orig = outer3[0]
+
+    pts_3d: List[Tuple[float, float, float]] = []
+
+    def _proj_loop(loop3: List[Tuple[float, float, float]], want_ccw: bool) -> Optional[List[Tuple[float, float, int]]]:
+        pts2 = []
+        raw_idx = []
+        for p in loop3:
+            d = _vec_sub(p, orig)
+            uv = (_vec_dot(d, u_ax), _vec_dot(d, v_ax))
+            if not pts2 or (uv[0] - pts2[-1][0]) ** 2 + (uv[1] - pts2[-1][1]) ** 2 > 1e-12:
+                pts2.append(uv)
+                raw_idx.append(len(pts_3d))
+                pts_3d.append(p)
+        if len(pts2) >= 2 and (pts2[0][0] - pts2[-1][0]) ** 2 + (pts2[0][1] - pts2[-1][1]) ** 2 <= 1e-12:
+            pts2.pop()
+            raw_idx.pop()
+        if len(pts2) < 3:
+            return None
+        sa = _signed_area_2d(pts2)
+        if abs(sa) < 1e-10:
+            return None
+        merged = [(pts2[i][0], pts2[i][1], raw_idx[i]) for i in range(len(pts2))]
+        if (want_ccw and sa < 0.0) or ((not want_ccw) and sa > 0.0):
+            merged.reverse()
+        return merged
+
+    outer2 = _proj_loop(outer3, True)
+    if outer2 is None:
+        return []
+
+    holes2: List[List[Tuple[float, float, int]]] = []
+    for h3 in loops[1:]:
+        hp = _proj_loop(h3, False)
+        if hp is not None:
+            holes2.append(hp)
+
+    # Sort holes by descending max X for Eberly hole bridging
+    holes2.sort(key=lambda h: max(v[0] for v in h), reverse=True)
+    combined = outer2
+    for h in holes2:
+        combined = _bridge_hole_into_outer_2d(combined, h)
+
+    tri_idxs = _ear_clip_2d(combined)
+    tris: List[Tuple] = []
+    for i0, i1, i2 in tri_idxs:
+        v0, v1, v2 = pts_3d[i0], pts_3d[i1], pts_3d[i2]
+        fn = _compute_normal(v0, v1, v2)
+        if _vec_dot(fn, nrm) < 0.0:
+            tris.append((v0, v2, v1))
+        else:
+            tris.append((v0, v1, v2))
+    return tris
 
 
 def _parse_complex_sub_entities(raw_paren_body: str) -> Dict[str, str]:
@@ -756,13 +1328,87 @@ def _parse_step_pure_python(step_path: str) -> List[Dict]:
             p1 = vertices[r_v1[0]]
             p2 = vertices[r_v2[0]]
             eff_sense = (oe_sense == ec_sense)
-            if r_geo and r_geo[0] in entities and entities[r_geo[0]][0] == "CIRCLE":
-                ctoks = _split_top_level(entities[r_geo[0]][1])
-                ax_r = _parse_refs(ctoks[1]) if len(ctoks) > 1 else []
-                rad = float(ctoks[2]) if len(ctoks) > 2 else 0.0
-                if ax_r and ax_r[0] in axes3d and rad > 1e-6:
-                    c_org, c_z, c_x = axes3d[ax_r[0]]
-                    return _sample_circle_points(c_org, c_z, c_x, rad, p1 if oe_sense else p2, p2 if oe_sense else p1, eff_sense)
+            if r_geo and r_geo[0] in entities:
+                g_type, g_args = entities[r_geo[0]]
+                if g_type == "CIRCLE":
+                    ctoks = _split_top_level(g_args)
+                    ax_r = _parse_refs(ctoks[1]) if len(ctoks) > 1 else []
+                    rad = float(ctoks[2]) if len(ctoks) > 2 else 0.0
+                    if ax_r and ax_r[0] in axes3d and rad > 1e-6:
+                        c_org, c_z, c_x = axes3d[ax_r[0]]
+                        return _sample_circle_points(c_org, c_z, c_x, rad, p1 if oe_sense else p2, p2 if oe_sense else p1, eff_sense)
+                elif g_type == "ELLIPSE":
+                    etks = _split_top_level(g_args)
+                    ax_r = _parse_refs(etks[1]) if len(etks) > 1 else []
+                    if ax_r and ax_r[0] in axes3d and len(etks) >= 4:
+                        try:
+                            r_maj = float(etks[2])
+                            r_min = float(etks[3])
+                            if r_maj > 1e-6 and r_min > 1e-6:
+                                c_org, c_z, c_x = axes3d[ax_r[0]]
+                                return _sample_ellipse_points(c_org, c_z, c_x, r_maj, r_min, p1 if oe_sense else p2, p2 if oe_sense else p1, eff_sense)
+                        except ValueError:
+                            pass
+                elif g_type == "B_SPLINE_CURVE_WITH_KNOTS" or r_geo[0] in complex_entities:
+                    deg = 3
+                    ctrl_refs: List[int] = []
+                    knots: List[float] = []
+                    weights: Optional[List[float]] = None
+                    if g_type == "B_SPLINE_CURVE_WITH_KNOTS":
+                        btks = _split_top_level(g_args)
+                        if len(btks) >= 8:
+                            try:
+                                deg = int(btks[1])
+                                ctrl_refs = _parse_refs(btks[2])
+                                mults = [int(float(x)) for x in _parse_floats(btks[6])]
+                                kvals = _parse_floats(btks[7])
+                                for mv, kv in zip(mults, kvals):
+                                    knots.extend([kv] * max(1, mv))
+                            except ValueError:
+                                ctrl_refs = []
+                    else:
+                        subs = complex_entities[r_geo[0]]
+                        b_raw = subs.get("B_SPLINE_CURVE", "")
+                        k_raw = subs.get("B_SPLINE_CURVE_WITH_KNOTS", "")
+                        r_raw = subs.get("RATIONAL_B_SPLINE_CURVE", "")
+                        if b_raw and k_raw:
+                            try:
+                                b_tks = _split_top_level(b_raw)
+                                k_tks = _split_top_level(k_raw)
+                                if len(b_tks) >= 2:
+                                    deg = int(b_tks[0])
+                                    ctrl_refs = _parse_refs(b_tks[1])
+                                if len(k_tks) >= 2:
+                                    mults = [int(float(x)) for x in _parse_floats(k_tks[0])]
+                                    kvals = _parse_floats(k_tks[1])
+                                    for mv, kv in zip(mults, kvals):
+                                        knots.extend([kv] * max(1, mv))
+                                if r_raw:
+                                    wvals = _parse_floats(r_raw)
+                                    if len(wvals) == len(ctrl_refs):
+                                        weights = wvals
+                            except ValueError:
+                                ctrl_refs = []
+                    ctrl_pts = [points[cr] for cr in ctrl_refs if cr in points]
+                    if len(ctrl_pts) >= 2:
+                        p_use = min(deg, len(ctrl_pts) - 1)
+                        if len(knots) < len(ctrl_pts) + p_use + 1:
+                            n_cp = len(ctrl_pts)
+                            knots = [0.0] * (p_use + 1) + [float(i) for i in range(1, n_cp - p_use)] + [float(max(1, n_cp - p_use))] * (p_use + 1)
+                        t0, t1 = knots[p_use], knots[len(ctrl_pts)]
+                        steps = max(6, min(20, len(ctrl_pts) * 2))
+                        sampled = [
+                            _eval_bspline_point(t0 + (t1 - t0) * (float(k) / float(steps)), p_use, ctrl_pts, knots, weights)
+                            for k in range(steps + 1)
+                        ]
+                        # Orient curve to match edge endpoints p1->p2 (then apply oe_sense)
+                        d_norm = sum((sampled[0][k] - p1[k]) ** 2 for k in range(3)) + sum((sampled[-1][k] - p2[k]) ** 2 for k in range(3))
+                        d_flip = sum((sampled[0][k] - p2[k]) ** 2 for k in range(3)) + sum((sampled[-1][k] - p1[k]) ** 2 for k in range(3))
+                        if d_flip < d_norm:
+                            sampled.reverse()
+                        if not oe_sense:
+                            sampled.reverse()
+                        return sampled[:-1] if len(sampled) > 1 else sampled
             return [p1] if oe_sense else [p2]
         return []
 
@@ -811,58 +1457,72 @@ def _parse_step_pure_python(step_path: str) -> List[Dict]:
                     if len(poly) >= 3:
                         loops.append(poly)
 
-        if len(loops) == 2 and surf_refs and surf_refs[0] in entities and entities[surf_refs[0]][0] == "CYLINDRICAL_SURFACE":
-            l0, l1 = loops[0], loops[1]
-            if len(l0) == len(l1) and len(l0) >= 4:
-                best_shift = 0
-                best_d = float("inf")
-                for sh in range(len(l1)):
-                    d = sum((l0[0][k] - l1[sh][k]) ** 2 for k in range(3))
-                    if d < best_d:
-                        best_d = d
-                        best_shift = sh
-                l1_aligned = l1[best_shift:] + l1[:best_shift]
-                d_fwd = sum((l0[1][k] - l1_aligned[1][k]) ** 2 for k in range(3))
-                d_rev = sum((l0[1][k] - l1_aligned[-1][k]) ** 2 for k in range(3))
-                if d_rev < d_fwd:
-                    l1_aligned = [l1_aligned[0]] + list(reversed(l1_aligned[1:]))
-                tris = []
-                n = len(l0)
-                for i in range(n):
-                    ni = (i + 1) % n
-                    a, b, c, d_pt = l0[i], l0[ni], l1_aligned[ni], l1_aligned[i]
-                    if same_sense:
-                        tris.append((a, b, c))
-                        tris.append((a, c, d_pt))
-                    else:
-                        tris.append((a, c, b))
-                        tris.append((a, d_pt, c))
-                return tris
+        surf_type = ""
+        surf_args = ""
+        if surf_refs and surf_refs[0] in entities:
+            surf_type, surf_args = entities[surf_refs[0]]
 
-        tris = []
+        if len(loops) >= 2 and surf_type == "CYLINDRICAL_SURFACE":
+            ax_r = _parse_refs(surf_args)
+            c_org, c_z, c_x = axes3d.get(ax_r[0], ((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0))) if ax_r else ((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0))
+            return _bridge_two_loops_by_angle(loops[0], loops[1], c_org, c_z, c_x, same_sense)
+
+        if surf_type == "CONICAL_SURFACE":
+            stoks = _split_top_level(surf_args)
+            ax_r = _parse_refs(stoks[1]) if len(stoks) > 1 else _parse_refs(surf_args)
+            c_org, c_z, c_x = axes3d.get(ax_r[0], ((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0))) if ax_r else ((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0))
+            if len(loops) >= 2:
+                return _bridge_two_loops_by_angle(loops[0], loops[1], c_org, c_z, c_x, same_sense)
+            if len(loops) == 1 and len(stoks) >= 4:
+                try:
+                    c_rad = float(stoks[2])
+                    semi_a = float(stoks[3])
+                    if abs(math.tan(semi_a)) > 1e-4:
+                        apex_dist = c_rad / math.tan(semi_a)
+                        apex = _vec_sub(c_org, _vec_scale(c_z, apex_dist))
+                        l0 = loops[0]
+                        avg_d = sum(math.sqrt(sum((p[k] - c_org[k]) ** 2 for k in range(3))) for p in l0) / float(len(l0))
+                        if math.sqrt(sum((apex[k] - c_org[k]) ** 2 for k in range(3))) <= max(0.01, avg_d * 4.0):
+                            tris = []
+                            n = len(l0)
+                            for i in range(n):
+                                a, b = l0[i], l0[(i + 1) % n]
+                                tris.append((a, b, apex) if same_sense else (a, apex, b))
+                            return tris
+                except ValueError:
+                    pass
+
+        if len(loops) >= 2 and surf_type == "TOROIDAL_SURFACE":
+            stoks = _split_top_level(surf_args)
+            ax_r = _parse_refs(stoks[1]) if len(stoks) > 1 else _parse_refs(surf_args)
+            c_org, c_z, c_x = axes3d.get(ax_r[0], ((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0))) if ax_r else ((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0))
+            try:
+                major_r = float(stoks[2]) if len(stoks) > 2 else 0.0
+                minor_r = float(stoks[3]) if len(stoks) > 3 else 0.0
+                return _bridge_torus_loops(loops[0], loops[1], c_org, c_z, c_x, major_r, minor_r, same_sense)
+            except ValueError:
+                return _bridge_two_loops_by_angle(loops[0], loops[1], c_org, c_z, c_x, same_sense)
+
+        if len(loops) >= 2 and surf_type in ("B_SPLINE_SURFACE_WITH_KNOTS", "COMPLEX_ENTITY"):
+            # Curved NURBS strip (e.g. duct/nozzle wall with two closed rim loops)
+            c0 = tuple(sum(p[k] for p in loops[0]) / float(len(loops[0])) for k in range(3))
+            c1 = tuple(sum(p[k] for p in loops[1]) / float(len(loops[1])) for k in range(3))
+            diff = _vec_sub(c1, c0)
+            if math.sqrt(_vec_dot(diff, diff)) > 1e-4:
+                ax_z = _vec_norm(diff)
+                fb = (1.0, 0.0, 0.0) if abs(ax_z[0]) < 0.9 else (0.0, 1.0, 0.0)
+                return _bridge_two_loops_by_angle(loops[0], loops[1], c0, ax_z, fb, same_sense)
+
         if loops:
-            outer = loops[0]
             plane_n = None
-            if surf_refs and surf_refs[0] in entities and entities[surf_refs[0]][0] == "PLANE":
-                ax_refs = _parse_refs(entities[surf_refs[0]][1])
+            if surf_type == "PLANE":
+                ax_refs = _parse_refs(surf_args)
                 if ax_refs and ax_refs[0] in axes3d:
                     plane_n = axes3d[ax_refs[0]][1]
                     if not same_sense:
                         plane_n = _vec_scale(plane_n, -1.0)
-
-            p0 = outer[0]
-            if plane_n is not None and len(outer) >= 3:
-                n_est = _compute_normal(p0, outer[1], outer[2])
-                if _vec_dot(n_est, plane_n) < 0.0:
-                    outer = list(reversed(outer))
-                    p0 = outer[0]
-            elif not same_sense:
-                outer = list(reversed(outer))
-                p0 = outer[0]
-
-            for i in range(1, len(outer) - 1):
-                tris.append((p0, outer[i], outer[i + 1]))
-        return tris
+            return _triangulate_planar_loops(loops, plane_n, same_sense)
+        return []
 
     def extract_shell_tris(shell_id: int) -> List[Tuple]:
         if shell_id not in entities:
@@ -1098,14 +1758,20 @@ def _parse_step_pure_python(step_path: str) -> List[Dict]:
         elif eid in complex_entities and "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION" in complex_entities[eid]:
             _register_rep_rel(eid, "")
 
-    # Track MAPPED_ITEM referenced reps so we know which reps are roots vs instanced children
-    for mi_id, (mname, rmap_id, target_ax) in mapped_items.items():
-        if rmap_id in rep_maps:
-            _, child_rep = rep_maps[rmap_id]
-            referenced_reps.add(child_rep)
+    # Track MAPPED_ITEM referenced reps ONLY when the MAPPED_ITEM is actually placed
+    # inside a real SHAPE_REPRESENTATION (NEVER from DRAUGHTING_MODEL / STYLED_ITEM contexts!).
+    has_rep_mapped_items = False
+    for irefs in rep_items.values():
+        for item_id in irefs:
+            if item_id in mapped_items:
+                has_rep_mapped_items = True
+                _, rmap_id, _ = mapped_items[item_id]
+                if rmap_id in rep_maps:
+                    _, child_rep = rep_maps[rmap_id]
+                    referenced_reps.add(child_rep)
 
-    # Check if this STEP file actually has assembly transforms or MAPPED_ITEM instancing
-    has_assembly_graph = bool(rep_children_edges or mapped_items)
+    # Check if this STEP file actually has assembly transforms or SHAPE_REPRESENTATION MAPPED_ITEM instancing
+    has_assembly_graph = bool(rep_children_edges or has_rep_mapped_items)
 
     parts: List[Dict] = []
     emitted_solid_ids = set()
@@ -1153,32 +1819,366 @@ def _parse_step_pure_python(step_path: str) -> List[Dict]:
             traverse_rep(child_rep, child_mat, c_prefix, depth + 1)
 
     if has_assembly_graph:
-        # Find root representations (those never referenced as a child by another rep)
-        root_reps = [rid for rid in rep_items.keys() if rid not in referenced_reps]
+        def _count_rep_subtree(start_rep: int) -> int:
+            seen_local = set()
+            stack = [start_rep]
+            total = 0
+            while stack and total < 20000:
+                cur = stack.pop()
+                if cur in seen_local:
+                    continue
+                seen_local.add(cur)
+                total += 1
+                for item_id in rep_items.get(cur, []):
+                    if item_id in solid_cache:
+                        total += 2
+                    elif item_id in mapped_items:
+                        _, rmap_id, _ = mapped_items[item_id]
+                        if rmap_id in rep_maps:
+                            _, cr = rep_maps[rmap_id]
+                            stack.append(cr)
+                for cr, _, _ in rep_children_edges.get(cur, []):
+                    stack.append(cr)
+            return total
+
+        # Priority 1: NAUO graph top PRODUCT_DEFINITIONs (all_pds - child_pds), largest subtree first!
+        root_reps: List[int] = []
+        if nauo_info:
+            all_pds = set()
+            child_pds = set()
+            for p_pd, c_pd, _ in nauo_info.values():
+                all_pds.add(p_pd)
+                all_pds.add(c_pd)
+                child_pds.add(c_pd)
+            top_pds = list(all_pds - child_pds)
+            if top_pds:
+                # Score each top PD by reachable rep subtree size
+                top_candidates: List[Tuple[int, int]] = []
+                for tpd in top_pds:
+                    for rid in pd_to_reps.get(tpd, []):
+                        if rid in rep_items:
+                            top_candidates.append((_count_rep_subtree(rid), rid))
+                top_candidates.sort(key=lambda pair: pair[0], reverse=True)
+                if top_candidates:
+                    # Keep unreferenced top PD reps; if all were marked referenced, still pick the single largest top PD rep
+                    unreferenced_top = [rid for _, rid in top_candidates if rid not in referenced_reps]
+                    root_reps = unreferenced_top if unreferenced_top else [top_candidates[0][1]]
+
+        # Priority 2: Any unreferenced representation in rep_items (excluding empty unattached nodes)
         if not root_reps:
-            root_reps = list(rep_items.keys())
+            unreferenced = [rid for rid in rep_items.keys() if rid not in referenced_reps]
+            if unreferenced:
+                root_reps = unreferenced
+
+        # Priority 3 (safe fallback — NEVER dump all rep_items.keys() as roots!):
+        # Pick the single representation with the largest reachable subtree.
+        if not root_reps and rep_items:
+            best_rid = max(rep_items.keys(), key=_count_rep_subtree)
+            root_reps = [best_rid]
+
         for rid in root_reps:
-            # Skip root prefix if there's only 1 top-level root assembly wrapper so sub-assemblies stay clean
+            # Skip root prefix so sub-assemblies stay clean
             top_prefix = ""
             traverse_rep(rid, MAT4_IDENTITY, top_prefix, 0)
 
-    # Emit any remaining standalone solids not traversed through an assembly graph
-    # (Preserves 100% backward compatibility with simple flat STEP files like taktik_rov_montaj.step!)
-    for sid, sc in solid_cache.items():
-        if sid not in emitted_solid_ids:
-            parts.append({
-                "name": sc["name"],
-                "triangles": sc["triangles"],
-                "color": sc["color"],
-            })
+    # Emit any remaining standalone solids ONLY when no assembly graph produced output
+    # (Preserves backward compatibility with flat STEP files like taktik_rov_montaj.step
+    # without dumping unrelated stray solids on top of a valid Fusion 360 assembly!)
+    if not has_assembly_graph or not emitted_solid_ids:
+        for sid, sc in solid_cache.items():
+            if sid not in emitted_solid_ids:
+                parts.append({
+                    "name": sc["name"],
+                    "triangles": sc["triangles"],
+                    "color": sc["color"],
+                })
 
     return parts
+
+
+# ---------------------------------------------------------------------------
+# Backend 0: FreeCAD 1.1+ OpenCASCADE Kernel (native B-Rep tessellation!)
+# ---------------------------------------------------------------------------
+def _find_freecadcmd() -> Optional[str]:
+    import glob
+    import shutil
+
+    env_fc = os.environ.get("FREECAD_CMD", "").strip()
+    if env_fc and os.path.isfile(env_fc):
+        return env_fc
+    which_fc = shutil.which("freecadcmd") or shutil.which("freecadcmd.exe") or shutil.which("FreeCADCmd")
+    if which_fc:
+        return which_fc
+    candidates: List[str] = []
+    for base in (
+        r"C:\Program Files",
+        r"C:\Program Files (x86)",
+        os.path.expandvars(r"%LOCALAPPDATA%\Programs"),
+    ):
+        if base and os.path.isdir(base):
+            candidates.extend(sorted(glob.glob(os.path.join(base, "FreeCAD*", "bin", "freecadcmd.exe")), reverse=True))
+            candidates.extend(sorted(glob.glob(os.path.join(base, "FreeCAD*", "bin", "FreeCADCmd.exe")), reverse=True))
+    for p in (
+        "/usr/bin/freecadcmd",
+        "/usr/local/bin/freecadcmd",
+        "/Applications/FreeCAD.app/Contents/Resources/bin/FreeCADCmd",
+    ):
+        candidates.append(p)
+    for c in candidates:
+        if os.path.isfile(c):
+            return c
+    return None
+
+
+def _guess_cad_part_color(full_name: str) -> Tuple[float, float, float]:
+    u = full_name.upper()
+    if any(k in u for k in ("PERVANE", "PROP", "BLADE")):
+        return (0.86, 0.22, 0.16)
+    if any(k in u for k in ("KOPUK", "FOAM", "BUOY", "YUZDUR")):
+        return (0.14, 0.56, 0.86)
+    if any(k in u for k in ("HAZNE", "TUP", "TUBE", "AKRIL", "ACRYL", "DOME", "KUBBE")):
+        return (0.62, 0.80, 0.90)
+    if any(k in u for k in ("SIGMA", "PROFIL", "6061", "ALUM", "FLANS", "FLANGE", "PLAKA", "KAPAK", "SABITLEME")):
+        return (0.76, 0.79, 0.82)
+    if any(k in u for k in ("KROM", "CELIK", "STEEL", "VIDA", "CIVATA", "SOMUN", "RULMAN", "MIL", "ASME", "DIN")):
+        return (0.70, 0.72, 0.75)
+    if any(k in u for k in ("MITRAS", "UTRAS", "MOTOR", "T200", "T500", "DIS_GOVDE", "NOZZLE", "NOZUL", "BURUN")):
+        return (0.19, 0.21, 0.24)
+    if any(k in u for k in ("BATARYA", "LIPO", "BATT")):
+        return (0.14, 0.36, 0.68)
+    if any(k in u for k in ("KAMERA", "CAMERA", "CAM", "LENS")):
+        return (0.12, 0.14, 0.18)
+    return (0.58, 0.62, 0.66)
+
+
+def _extract_step_color_hints(step_path: str) -> Dict[str, Tuple[float, float, float]]:
+    """Lightweight scan of STEP COLOUR_RGB + PRODUCT names to preserve CAD colors under headless FreeCAD."""
+    hints: Dict[str, Tuple[float, float, float]] = {}
+    try:
+        with open(step_path, "r", encoding="utf-8", errors="ignore") as f:
+            raw = f.read()
+        colours: Dict[int, Tuple[float, float, float]] = {}
+        for m in re.finditer(r"#(\d+)\s*=\s*COLOUR_RGB\s*\([^,]*,\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*,\s*([-+0-9.eE]+)\s*\)", raw):
+            colours[int(m.group(1))] = (
+                max(0.0, min(1.0, float(m.group(2)))),
+                max(0.0, min(1.0, float(m.group(3)))),
+                max(0.0, min(1.0, float(m.group(4)))),
+            )
+        if not colours:
+            return hints
+        # Map simple solid/shell names referenced by STYLED_ITEM -> direct COLOUR_RGB if nearby
+        names_by_id: Dict[int, str] = {}
+        for m in re.finditer(r"#(\d+)\s*=\s*(?:MANIFOLD_SOLID_BREP|BREP_WITH_VOIDS|FACETED_BREP|CLOSED_SHELL|OPEN_SHELL)\s*\(\s*'([^']+)'", raw):
+            nm = _decode_iso10303_string(m.group(2)).strip()
+            if nm and nm.upper() not in ("SOLID", "BODY", "NONE", "GOVDE", "PART"):
+                names_by_id[int(m.group(1))] = nm
+        style_refs: Dict[int, List[int]] = {}
+        for m in re.finditer(r"#(\d+)\s*=\s*(?:SURFACE_SIDE_STYLE|SURFACE_STYLE_USAGE|FILL_AREA_STYLE|SURFACE_STYLE_FILL_AREA|PRESENTATION_STYLE_ASSIGNMENT)\s*\(([^;]+)\)", raw):
+            refs = [int(x) for x in re.findall(r"#(\d+)", m.group(2))]
+            style_refs[int(m.group(1))] = refs
+
+        def _resolve_col(rid: int, depth: int = 0) -> Optional[Tuple[float, float, float]]:
+            if depth > 6:
+                return None
+            if rid in colours:
+                return colours[rid]
+            for nxt in style_refs.get(rid, []):
+                c = _resolve_col(nxt, depth + 1)
+                if c is not None:
+                    return c
+            return None
+
+        for m in re.finditer(r"(?:OVER_RIDING_)?STYLED_ITEM\s*\([^,]*,\s*\(([^)]*)\)\s*,\s*#(\d+)", raw):
+            item_id = int(m.group(2))
+            if item_id not in names_by_id:
+                continue
+            for sr in [int(x) for x in re.findall(r"#(\d+)", m.group(1))]:
+                c = _resolve_col(sr)
+                if c is not None:
+                    hints[names_by_id[item_id].upper()] = c
+                    break
+    except Exception:
+        pass
+    return hints
+
+
+def _try_freecad_occ(step_path: str, out_glb: str) -> Optional[str]:
+    import subprocess
+    import tempfile
+
+    fc_cmd = _find_freecadcmd()
+    if not fc_cmd:
+        return None
+
+    tmp_dir = tempfile.mkdtemp(prefix="rovlab_fc_")
+    fc_cfg = os.path.join(tmp_dir, "fc_home")
+    os.makedirs(fc_cfg, exist_ok=True)
+    raw_bin = os.path.join(tmp_dir, "parts.rovbin")
+    helper_py = os.path.join(tmp_dir, "export_step_occ.py")
+
+    helper_code = r'''
+import json, os, struct, sys
+import FreeCAD, Import, MeshPart
+
+step_in = os.environ["ROV_STEP_IN"]
+out_bin = os.environ["ROV_OUT_BIN"]
+
+doc = FreeCAD.newDocument("ROVStep")
+Import.insert(step_in, doc.Name)
+doc.recompute()
+
+parts_meta = []
+blobs = []
+offset = 0
+
+for obj in doc.Objects:
+    if not hasattr(obj, "Shape") or obj.Shape is None or obj.Shape.isNull():
+        continue
+    if obj.TypeId not in ("Part::Feature", "Part::FeaturePython"):
+        continue
+    sh = obj.Shape
+    if not sh.Faces:
+        continue
+    gp = obj.getGlobalPlacement()
+    sh_w = sh.copy()
+    sh_w.Placement = gp
+    bb = sh_w.BoundBox
+    max_dim = max(bb.XLength, bb.YLength, bb.ZLength, 0.01)
+
+    # Adaptive NURBS deflection in native FreeCAD units (usually mm):
+    # crisp curves on housings/nozzles/props while keeping large assemblies fast & clean!
+    if max_dim < 14.0:
+        lin_d, ang_d = max(0.32, max_dim * 0.055), 0.55
+    elif max_dim < 120.0:
+        lin_d, ang_d = max(0.28, max_dim * 0.0085), 0.36
+    else:
+        lin_d, ang_d = max(0.45, max_dim * 0.0045), 0.30
+
+    # If file appears to be in meters (< 2.5 total), scale deflection accordingly
+    if max_dim < 1.2:
+        lin_d, ang_d = max(0.0008, max_dim * 0.008), 0.35
+
+    m = MeshPart.meshFromShape(
+        Shape=sh_w,
+        LinearDeflection=lin_d,
+        AngularDeflection=ang_d,
+        Relative=False,
+    )
+    pts, facets = m.Topology
+    if not facets:
+        continue
+
+    parents = []
+    par = obj.getParentGeoFeatureGroup() if hasattr(obj, "getParentGeoFeatureGroup") else None
+    guard = 0
+    while par is not None and guard < 16:
+        guard += 1
+        parents.append(par.Label or par.Name)
+        par = par.getParentGeoFeatureGroup() if hasattr(par, "getParentGeoFeatureGroup") else None
+    parents.reverse()
+    full_name = "/".join(parents + [obj.Label or obj.Name])
+
+    arr = bytearray()
+    for i0, i1, i2 in facets:
+        p0, p1, p2 = pts[i0], pts[i1], pts[i2]
+        arr.extend(struct.pack(
+            "<9f",
+            float(p0.x), float(p0.y), float(p0.z),
+            float(p1.x), float(p1.y), float(p1.z),
+            float(p2.x), float(p2.y), float(p2.z),
+        ))
+    blobs.append(bytes(arr))
+    parts_meta.append({"name": full_name, "tri_count": len(facets), "offset": offset, "length": len(arr)})
+    offset += len(arr)
+
+meta_bytes = json.dumps(parts_meta, ensure_ascii=False).encode("utf-8")
+with open(out_bin, "wb") as f:
+    f.write(struct.pack("<I", len(meta_bytes)))
+    f.write(meta_bytes)
+    for b in blobs:
+        f.write(b)
+'''
+    try:
+        with open(helper_py, "w", encoding="utf-8") as f:
+            f.write(helper_code)
+
+        env = os.environ.copy()
+        env["APPDATA"] = fc_cfg
+        env["LOCALAPPDATA"] = fc_cfg
+        env["USERPROFILE"] = fc_cfg
+        env["HOME"] = fc_cfg
+        env["FREECAD_USER_HOME"] = fc_cfg
+        env["ROV_STEP_IN"] = os.path.abspath(step_path)
+        env["ROV_OUT_BIN"] = raw_bin
+
+        proc = subprocess.run(
+            [fc_cmd, helper_py],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=180,
+            check=False,
+        )
+        if not os.path.isfile(raw_bin) or os.path.getsize(raw_bin) < 8:
+            return None
+
+        color_hints = _extract_step_color_hints(step_path)
+        with open(raw_bin, "rb") as f:
+            meta_len = struct.unpack("<I", f.read(4))[0]
+            meta = json.loads(f.read(meta_len).decode("utf-8"))
+            data_start = 4 + meta_len
+            parts: List[Dict] = []
+            for pm in meta:
+                f.seek(data_start + int(pm["offset"]))
+                chunk = f.read(int(pm["length"]))
+                tri_n = int(pm["tri_count"])
+                if tri_n <= 0 or len(chunk) < tri_n * 36:
+                    continue
+                vals = struct.unpack(f"<{tri_n * 9}f", chunk[: tri_n * 36])
+                tris = [
+                    (
+                        (vals[k], vals[k + 1], vals[k + 2]),
+                        (vals[k + 3], vals[k + 4], vals[k + 5]),
+                        (vals[k + 6], vals[k + 7], vals[k + 8]),
+                    )
+                    for k in range(0, tri_n * 9, 9)
+                ]
+                full_name = str(pm["name"])
+                leaf_u = full_name.split("/")[-1].strip().upper()
+                col = color_hints.get(leaf_u) or _guess_cad_part_color(full_name)
+                parts.append({"name": full_name, "triangles": tris, "color": col})
+
+        if not parts:
+            return None
+        # Guard: synthetic/AP203 STEP assemblies with bare BREPs/MAPPED_ITEMs can lose solids
+        # under headless FreeCAD Import.insert; verify against raw BREP entity count!
+        try:
+            with open(step_path, "r", encoding="utf-8", errors="ignore") as _rf:
+                _raw_txt = _rf.read()
+            raw_brep_n = len(re.findall(r"=\s*(?:MANIFOLD_SOLID_BREP|BREP_WITH_VOIDS|FACETED_BREP)\s*\(", _raw_txt))
+            if len(parts) < raw_brep_n:
+                return None
+        except Exception:
+            pass
+        write_multipart_glb(parts, out_glb)
+        return f"freecad-occ ({len(parts)} parts)"
+    except Exception:
+        return None
+    finally:
+        try:
+            import shutil as _sh
+            _sh.rmtree(tmp_dir, ignore_errors=True)
+        except Exception:
+            pass
 
 
 def convert_step_to_glb(step_path: str, out_glb: str) -> str:
     if not os.path.isfile(step_path):
         raise FileNotFoundError(f"STEP dosyası bulunamadı: {step_path}")
 
+    fc_info = _try_freecad_occ(step_path, out_glb)
+    if fc_info:
+        return fc_info
     if _try_trimesh_cascadio(step_path, out_glb):
         return "cascadio+trimesh"
     if _try_gmsh(step_path, out_glb):
@@ -1188,10 +2188,10 @@ def convert_step_to_glb(step_path: str, out_glb: str) -> str:
     if not parts:
         raise RuntimeError(
             "STEP dosyasından katı gövde çıkarılamadı. Karmaşık NURBS yüzeyli STEP dosyaları için "
-            "'pip install cascadio trimesh' veya 'pip install gmsh' kurabilirsiniz."
+            "FreeCAD 1.x veya 'pip install cascadio trimesh' / 'pip install gmsh' kurabilirsiniz."
         )
     write_multipart_glb(parts, out_glb)
-    return f"builtin-iso10303-v3 ({len(parts)} parts)"
+    return f"builtin-iso10303-v4 ({len(parts)} parts)"
 
 
 def main() -> int:

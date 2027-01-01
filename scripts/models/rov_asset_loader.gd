@@ -16,6 +16,7 @@ extends RefCounted
 ##     ROVVehicle._update_headlamp_outputs() dimming and damage flicker work independently.
 
 const VARIANT_TO_STEM: Dictionary = {
+	"piko4": "piko4", "marti6": "marti6", "akin6": "akin6", "atlas8": "atlas8",
 	"bluerov2_std": "kobra6_mitras_std",
 	"bluerov2_heavy": "anakonda8_mitras",
 	"goliath_catamaran": "golyat8_utras",
@@ -32,6 +33,7 @@ const ROOT_NODE_NAMES: Dictionary = {
 }
 
 const MOUNT_ORDER: Dictionary = {
+	"akin6": ["Mount_M1_Utras", "Mount_M2_Utras", "Mount_M3_Utras", "Mount_M4_Utras", "Mount_M5_FwdLat", "Mount_M6_FwdVert"],
 	"bluerov2_std": ["Mount_M1_FR", "Mount_M2_FL", "Mount_M3_RR", "Mount_M4_RL", "Mount_M5_VR", "Mount_M6_VL"],
 	"bluerov2_heavy": ["Mount_M1_FR", "Mount_M2_FL", "Mount_M3_RR", "Mount_M4_RL", "Mount_M5_VFR", "Mount_M6_VFL", "Mount_M7_VAR", "Mount_M8_VAL"],
 	"goliath_catamaran": ["Mount_M1_FR", "Mount_M2_FL", "Mount_M3_RR", "Mount_M4_RL", "Mount_M5_VFR", "Mount_M6_VFL", "Mount_M7_VAR", "Mount_M8_VAL"],
@@ -89,6 +91,7 @@ const TOOL_GLBS: Array[String] = [
 
 const SHROUD_HINTS: PackedStringArray = ["dıs_govde", "dis_govde", "govde_05_05", "govde_04_03", "M100_Shroud"]
 
+const Bracket := preload("res://scripts/models/equipment_bracket.gd")
 const AUX_PRESET_TO_SLOT: Dictionary = {
 	"downward": "Slot_AuxCam_Down",
 	"rear_tether": "Slot_AuxCam_Rear",
@@ -125,8 +128,14 @@ static func get_stem(variant_id: String) -> String:
 	return str(VARIANT_TO_STEM.get(variant_id, ""))
 
 
+static func _hull_stem(cfg: ROVConfig) -> String:
+	if cfg.variant_id == "akin6" and not cfg.akin_quad:
+		return "akin6_legacy"
+	return get_stem(cfg.variant_id)
+
+
 static func variant_has_slot(variant_id: String, slot_name: String) -> bool:
-	var stem: String = get_stem(variant_id)
+	var stem: String = get_stem(ROVConfig.platform_for(variant_id))
 	if stem.is_empty():
 		return false
 	var man: Dictionary = get_manifest()
@@ -137,7 +146,7 @@ static func variant_has_slot(variant_id: String, slot_name: String) -> bool:
 
 
 static func get_variant_slots(variant_id: String) -> Dictionary:
-	var stem: String = get_stem(variant_id)
+	var stem: String = get_stem(ROVConfig.platform_for(variant_id))
 	if stem.is_empty():
 		return {}
 	var man: Dictionary = get_manifest()
@@ -418,7 +427,7 @@ static func remap_materials(root: Node, variant_id: String = "", hull_color: Col
 				for s_i in range(mesh.get_surface_count()):
 					var orig: Material = mesh.surface_get_material(s_i)
 					var mname: String = orig.resource_name if orig != null else ""
-					if mname.is_empty():
+					if mname.is_empty() or mname.begins_with("Ksf_"):
 						continue
 					var repl: Material = _get_remapped_material(mname, variant_id, hull_color)
 					if repl != null:
@@ -499,6 +508,37 @@ static func _mount_accessory_in_slot(
 	return {"ok": true, "accessory": acc_inst, "adapter": adp_inst, "slot": slot_n}
 
 
+# Use either a user-defined mount or the regular GLB slot, never both. A
+# custom assembly lives in the ROV frame regardless of the hull's root offset.
+static func _mount_equipment(
+	wrapper: Node3D, model_root: Node3D, cfg: ROVConfig, slot_nodes: Dictionary, slots_meta: Dictionary,
+	key: String, slot_name: String, filename: String, mounted: Dictionary
+) -> Node3D:
+	var mount := Bracket.record(cfg.accessories, key)
+	var pod: Node3D
+	if not mount.is_empty():
+		pod = _load_scene("res://assets/models/accessories/" + filename)
+		if pod == null:
+			return null
+		remap_materials(pod, cfg.platform_id(), cfg.hull_color)
+		if key.begins_with("led_"):
+			var clamp_node := find_prefix(pod, "BarClamp_16")
+			if clamp_node != null:
+				clamp_node.visible = false
+		wrapper.add_child(pod)
+		Bracket.install(pod, key, mount)
+	else:
+		var res := _mount_accessory_in_slot(model_root, slot_nodes, slots_meta, slot_name, filename, cfg.platform_id(), cfg.hull_color)
+		pod = res.get("accessory") as Node3D
+		var adapter := res.get("adapter") as Node3D
+		if adapter != null:
+			adapter.set_meta("mount_id", key)
+	if pod != null:
+		pod.set_meta("mount_id", key)
+		mounted[key] = pod
+	return pod
+
+
 static func _make_emitter_override(mi: MeshInstance3D, initial_energy: float = 2.2) -> MeshInstance3D:
 	if mi == null:
 		return null
@@ -526,7 +566,7 @@ static func _sync_enclosure_material(model_root: Node3D, cfg: ROVConfig) -> void
 
 	var main5 := find_exact(model_root, "MainCanister_Alu5in") as MeshInstance3D
 	if main5 != null:
-		if mat_s == "acrylic" and cfg.variant_id == "goliath_catamaran":
+		if mat_s == "acrylic" and cfg.platform_id() == "goliath_catamaran":
 			var acr_m2: Material = _get_remapped_material("OpticalAcrylic_PMMA", cfg.variant_id, cfg.hull_color)
 			if main5.mesh != null and main5.mesh.get_surface_count() > 0:
 				main5.set_surface_override_material(0, acr_m2)
@@ -546,25 +586,108 @@ static func _foam_material_for_grade(grade: String, base_col: Color) -> Material
 	return PBRMaterials.get_syntactic_foam(base_col, 4.0)
 
 
-static func _sync_foam_and_ballast(
-	model_root: Node3D,
-	cfg: ROVConfig,
-	slot_nodes: Dictionary
-) -> Dictionary:
-	var vid: String = cfg.variant_id
-	var foam_nodes: Array[Node3D] = []
-	var ballast_nodes: Array[Node3D] = []
+# Mounting strips in local metres (X, first Z, last Z). Keep clear of the vertical thruster wells.
+const FOAM_STRIPS := {
+	"bluerov2_std": [Vector3(0.110, -0.155, -0.115), Vector3(0.110, 0.115, 0.155)],
+	"bluerov2_heavy": [Vector3(0.135, -0.175, -0.155), Vector3(0.135, -0.015, 0.015), Vector3(0.135, 0.155, 0.175)],
+	"goliath_catamaran": [Vector3(0.210, -0.280, -0.235), Vector3(0.210, -0.030, 0.030), Vector3(0.210, 0.235, 0.280)],
+	"torpedo_hybrid": [Vector3(0.038, -0.190, 0.190)],
+	"micro_observer": [Vector3(0.029, -0.025, 0.025)],
+}
 
+
+static func _deck_height(faces: PackedVector3Array, x: float, z: float) -> float:
+	var origin := Vector3(x, 0.5, z)
+	var height := -INF
+	for i in range(0, faces.size(), 3):
+		var hit: Variant = Geometry3D.ray_intersects_triangle(origin, Vector3.DOWN, faces[i], faces[i+1], faces[i+2])
+		if hit != null:
+			height = maxf(height, (hit as Vector3).y)
+	return height
+
+
+# Authored in Blender against the unmodified hull in vehicle coordinates.
+# Only the five original variants take these layers, never derived designs or CAD imports.
+static func _install_service_layer(model: Node3D, cfg: ROVConfig) -> Node3D:
+	if cfg.variant_id != cfg.platform_id() or not cfg.cad_file_path.is_empty():
+		return null
+	var layer := _load_scene("res://assets/models/refit/%s.glb" % cfg.variant_id)
+	if layer != null:
+		layer.name = "ServiceLayer"
+		model.add_child(layer)
+	return layer
+
+
+static func _place_service_ids(model: Node3D, pads: Array[Node3D]) -> void:
+	for side in ["FL","FR","AL","AR"]:
+		var label := find_exact(model, "Service_" + side)
+		var pod := find_exact(model, "Foam_" + side) as MeshInstance3D
+		if label == null or pod == null:
+			continue
+		label.visible = pod.visible
+		if not pod.visible:
+			continue
+		# Scale the anchor with the cut, not the glyphs. Keep the aspect ratio on narrow cuts.
+		label.position = pod.transform * label.position
+		var size := minf(1.0, minf(pod.scale.x, pod.scale.z))
+		label.scale = Vector3.ONE * size
+		var slope := (0.010 * 0.065 / 0.066 if side.begins_with("F") else -0.006) / 0.15
+		label.rotation.x = -PI * 0.5 - atan(slope * pod.scale.y / maxf(.01,pod.scale.z))
+		for pad in pads:
+			if not pad.name.begins_with("ExtraFoam_foam_auto_") or not pad is MeshInstance3D:
+				continue
+			var bounds := pad.transform * (pad as MeshInstance3D).get_aabb()
+			if absf(label.position.x - pad.position.x) < bounds.size.x*.5+.022 and absf(label.position.z - pad.position.z) < bounds.size.z*.5+.01:
+				label.position = Vector3(pad.position.x,bounds.end.y+.00065,pad.position.z)
+				label.rotation.x = -PI*.5
+
+
+static func foam_mounts(cfg: ROVConfig) -> Array[Vector3]:
+	# Sample the same trimmed surfaces that are rendered. Return the lower contact
+	# height for each mirrored pair, excluding holes and asymmetric supports.
+	var mounts: Array[Vector3] = []
+	var vid := cfg.platform_id()
+	if not cfg.cad_file_path.is_empty() or not FOAM_STRIPS.has(vid):
+		return mounts
+	var wrapper := _load_scene("res://assets/models/rovs/%s.glb" % _hull_stem(cfg))
+	if wrapper == null:
+		return mounts
+	var model := find_exact(wrapper, ROOT_NODE_NAMES[vid])
+	if model == null:
+		model = wrapper
+	var surfaces: Array[Node3D] = []
+	if vid == "torpedo_hybrid":
+		for part in ["Bay_FwdTunnels", "Center_DryHull", "DryTail_navy" if cfg.akin_quad else "Bay_AftTunnels"]:
+			surfaces.append(find_exact(model, part))
+	elif vid == "micro_observer":
+		var seat := _install_service_layer(model,cfg)
+		if seat != null:
+			surfaces.append(find_exact(seat,"ConformalBase_iron"))
+		else:
+			surfaces.append(find_exact(model, "Shell_UpperGreen"))
+	else:
+		surfaces = _sync_stock_foam(model, cfg, cfg.hull_color)
+	var faces := PackedVector3Array()
+	for node in surfaces:
+		if node is MeshInstance3D and node.visible and node.mesh != null:
+			faces.append_array(local_transform_in(node, model) * node.mesh.get_faces())
+	wrapper.free()
+	for strip: Vector3 in FOAM_STRIPS[vid]:
+		for step in range(roundi(strip.y * 200), roundi(strip.z * 200) + 1):
+			var z := step * 0.005
+			var left := _deck_height(faces, -strip.x, z)
+			var right := _deck_height(faces, strip.x, z)
+			if minf(left, right) > 0.0 and absf(left - right) < 0.003:
+				mounts.append(Vector3(strip.x, minf(left, right) - 0.001, z))
+	return mounts
+
+
+static func _sync_stock_foam(model_root: Node3D, cfg: ROVConfig, primary_foam_col: Color) -> Array[Node3D]:
+	var vid := cfg.platform_id()
+	var foam_nodes: Array[Node3D] = []
 	var fb_by_id: Dictionary = {}
 	for fb in cfg.foam_blocks:
 		fb_by_id[str(fb.get("id", ""))] = fb
-
-	var default_ids: Array = DEFAULT_FOAM_IDS.get(vid, []) as Array
-	var primary_foam_col: Color = cfg.hull_color
-	if vid == "bluerov2_heavy" or vid == "torpedo_hybrid":
-		primary_foam_col = Color(0.245, 0.272, 0.260) if cfg.hull_color.get_luminance() <= 0.25 else cfg.hull_color
-	elif vid == "micro_observer":
-		primary_foam_col = cfg.hull_color
 
 	# 1) Map internal GLB sculpted foam blocks without spawning duplicate rectangular boxes
 	var foam_map: Dictionary = {}
@@ -601,7 +724,6 @@ static func _sync_foam_and_ballast(
 		foam_map = {"Shell_UpperGreen": ["foam_fl", "foam_fr", "foam_al", "foam_ar"]}
 		allow_scale = false
 
-	var any_foam_enabled: bool = false
 	if not cfg.foam_blocks.is_empty():
 		for glb_name in foam_map.keys():
 			var ids: Array = foam_map[glb_name] as Array
@@ -619,8 +741,6 @@ static func _sync_foam_and_ballast(
 						avg_sc += _arr_to_vec3(fb.get("cut_scale_xyz"), Vector3.ONE)
 						grade_s = str(fb.get("grade", "syntactic_300m"))
 			var visible_now: bool = (en_count > 0)
-			if visible_now:
-				any_foam_enabled = true
 			if vid == "micro_observer" and mesh_n is MeshInstance3D:
 				# Never hide outer green pressure shell on MANTIS-4; darken/tint surface 0 only.
 				var smi := mesh_n as MeshInstance3D
@@ -632,19 +752,46 @@ static func _sync_foam_and_ballast(
 				if visible_now:
 					if allow_scale:
 						var sc_v: Vector3 = (avg_sc / float(en_count)).clamp(Vector3(0.20, 0.20, 0.20), Vector3(1.50, 1.50, 1.50))
+						# The sculpted pods use the vehicle origin. Cut from the top, keeping the base on the deck.
+						if mesh_n is MeshInstance3D:
+							mesh_n.position.y += (mesh_n as MeshInstance3D).get_aabb().position.y * (1.0 - sc_v.y)
 						mesh_n.scale = sc_v
 					if grade_s != "syntactic_300m" and mesh_n is MeshInstance3D:
 						var fmi := mesh_n as MeshInstance3D
 						if fmi.mesh != null and fmi.mesh.get_surface_count() > 0:
 							fmi.set_surface_override_material(0, _foam_material_for_grade(grade_s, primary_foam_col))
 			foam_nodes.append(mesh_n)
+			if allow_scale and (not visible_now or mesh_n.scale != Vector3.ONE):
+				# GLB fasteners are siblings, not children of the cut pod.
+				var suffix := str(glb_name).right(2)
+				var prefixes := ["FoamBoss_", "Bolt_Foam_", "Bolt_F_", "FoamAccent_", "PBoss_", "Bolt_P_"]
+				if suffix.begins_with("M"):
+					prefixes.append_array(["Bolt_FM_", "Bolt_PM_"])
+				for prefix in prefixes:
+					var tag := suffix.right(1) if prefix in ["Bolt_FM_", "Bolt_PM_"] else suffix
+					for part in find_all_prefixes(model_root, prefix + tag):
+						part.visible = visible_now
+						part.position = mesh_n.transform * part.position
 
-		# Hide decorative foam bolts/bosses/accents when ALL foam is stripped (e.g. T2 test)
-		if not any_foam_enabled and (vid == "bluerov2_std" or vid == "bluerov2_heavy" or vid == "goliath_catamaran"):
-			for pref in ["FoamBoss", "PBoss", "Bolt_Foam", "FoamAccent"]:
-				for dn in find_all_prefixes(model_root, pref):
-					dn.visible = false
+	return foam_nodes
 
+
+static func _sync_foam_and_ballast(
+	model_root: Node3D,
+	cfg: ROVConfig,
+	slot_nodes: Dictionary
+) -> Dictionary:
+	var vid: String = cfg.platform_id()
+	var ballast_nodes: Array[Node3D] = []
+
+	var default_ids: Array = DEFAULT_FOAM_IDS.get(vid, []) as Array
+	var primary_foam_col: Color = cfg.hull_color
+	if vid == "bluerov2_heavy" or vid == "torpedo_hybrid":
+		primary_foam_col = Color(0.245, 0.272, 0.260) if cfg.hull_color.get_luminance() <= 0.25 else cfg.hull_color
+	elif vid == "micro_observer":
+		primary_foam_col = cfg.hull_color
+
+	var foam_nodes := _sync_stock_foam(model_root, cfg, primary_foam_col)
 	# 2) Spawn procedural beveled foam blocks ONLY for custom/auto-balance additions (e.g. foam_auto_*)
 	for fb in cfg.foam_blocks:
 		if not bool(fb.get("enabled", true)):
@@ -665,6 +812,15 @@ static func _sync_foam_and_ballast(
 		model_root.add_child(extra_mi)
 		foam_nodes.append(extra_mi)
 
+	if cfg.variant_id == "bluerov2_std":
+		_place_service_ids(model_root, foam_nodes)
+	elif cfg.variant_id == "micro_observer":
+		var seat := find_exact(model_root,"MantisSeat")
+		if seat != null:
+			seat.visible = foam_nodes.any(func(n: Node3D): return n.name.begins_with("ExtraFoam_foam_auto_"))
+			if seat.visible:
+				foam_nodes.append(find_exact(seat,"ConformalBase_iron"))
+
 	# 3) Always hide static decorative ballast bricks in GLB and instantiate real acc_ballast_weight.glb
 	for bpref in DECORATIVE_BALLAST_PREFIXES:
 		for dn in find_all_prefixes(model_root, bpref):
@@ -677,27 +833,34 @@ static func _sync_foam_and_ballast(
 
 	var mat_lead: Material = _get_remapped_material("Ballast_Lead", vid, cfg.hull_color)
 	var mat_steel: Material = _get_remapped_material("StainlessSteel_316", vid, cfg.hull_color)
+	var mat_brass: Material = _get_remapped_material("MarineBrass_C360", vid, cfg.hull_color)
 	var used_slot_idx: Dictionary = {}
 	for bw in cfg.ballast_weights:
+		if not bw.get("enabled", true):
+			continue
 		var m_kg: float = maxf(0.01, float(bw.get("mass_kg", 0.20)))
 		var pos_b: Vector3 = _arr_to_vec3(bw.get("position"), Vector3(0.0, -0.09, 0.0))
 		var bw_id: String = str(bw.get("id", "w"))
 		var is_auto: bool = bw_id.begins_with("w_auto_")
-		var mat_kind: String = str(bw.get("material", "lead"))
+		var mat_kind: String = str(bw.get("material", "lead")).to_lower()
 		var sc_f: float = clampf(pow(m_kg / 0.20, 1.0 / 3.0), 0.55, 1.85)
 
 		var b_inst: Node3D = _load_scene("res://assets/models/accessories/acc_ballast_weight.glb")
 		if b_inst == null:
 			continue
 		remap_materials(b_inst, vid, cfg.hull_color)
-		if mat_kind == "steel":
-			for ch in b_inst.get_children():
-				if ch is MeshInstance3D:
-					(ch as MeshInstance3D).set_surface_override_material(0, mat_steel)
-		else:
-			for ch in b_inst.get_children():
-				if ch is MeshInstance3D and String(ch.name).to_lower().contains("ballast"):
-					(ch as MeshInstance3D).set_surface_override_material(0, mat_lead)
+		var chosen_ballast_mat: Material = mat_steel if mat_kind == "steel" else (mat_brass if mat_kind == "brass" else mat_lead)
+		var b_stack: Array[Node] = [b_inst]
+		while not b_stack.is_empty():
+			var bn: Node = b_stack.pop_back()
+			if bn is MeshInstance3D:
+				var bmi := bn as MeshInstance3D
+				if bmi.mesh != null and bmi.mesh.get_surface_count() > 0:
+					var bname: String = String(bmi.name).to_lower()
+					if not bname.contains("bolt") and not bname.contains("screw") and not bname.contains("clamp"):
+						bmi.set_surface_override_material(0, chosen_ballast_mat)
+			for c in bn.get_children():
+				b_stack.append(c)
 		b_inst.name = "Ballast_%s" % bw_id
 		b_inst.scale = Vector3(sc_f, sc_f, sc_f)
 
@@ -731,14 +894,16 @@ static func _sync_lights(
 	wrapper_root: Node3D,
 	cfg: ROVConfig,
 	slot_nodes: Dictionary,
-	slots_meta: Dictionary
+	slots_meta: Dictionary,
+	equipment_mounts: Dictionary
 ) -> Dictionary:
 	## Binds lights[0..1] to built-in LEDs, lights[2..3] to Slot_AuxLED_L/R when front-facing,
 	## and remaining/downward/rear lights to free-mounted acc_lumen_led.glb pods.
 	## Returns { "lamp_lenses": Array[MeshInstance3D], "lamp_origins": Array[Transform3D] } aligned with cfg.lights.
-	var vid: String = cfg.variant_id
+	var vid: String = cfg.platform_id()
 	var lamp_lenses: Array[MeshInstance3D] = []
-	var lamp_origins: Array[Transform3D] = []
+	var lamp_origins: Array = []
+	var lamp_mounted: Array[bool] = []
 
 	var builtin_pairs: Array = BUILTIN_LED_NAMES.get(vid, []) as Array
 	for bi in range(builtin_pairs.size()):
@@ -779,6 +944,7 @@ static func _sync_lights(
 				var lp: Vector3 = _arr_to_vec3(ld.get("position"), Vector3(0.0, 0.05, -0.22))
 				orig_xf = Transform3D(_euler_xyz_deg(lr), lp)
 			lamp_origins.append(orig_xf)
+			lamp_mounted.append(true)
 
 	# Extra lights (index >= builtin_pairs.size())
 	var aux_slot_names: Array[String] = ["Slot_AuxLED_L", "Slot_AuxLED_R"]
@@ -801,13 +967,16 @@ static func _sync_lights(
 
 		var pod_inst: Node3D = null
 		var is_kit_side_aux: bool = str(ld.get("name", "")).begins_with("Yan-")
-		if not target_slot.is_empty():
+		var key := str(ld.get("mount_id", "led_%d" % (li - builtin_pairs.size())))
+		if key.begins_with("led_") and not Bracket.record(cfg.accessories, key).is_empty():
+			pod_inst = _mount_equipment(wrapper_root, model_root, cfg, slot_nodes, slots_meta, key, "", "acc_lumen_led.glb", equipment_mounts)
+		elif not target_slot.is_empty():
 			aux_used[target_slot] = true
-			var mres: Dictionary = _mount_accessory_in_slot(model_root, slot_nodes, slots_meta, target_slot, "acc_lumen_led.glb", vid, cfg.hull_color)
-			if bool(mres.get("ok", false)):
-				pod_inst = mres["accessory"] as Node3D
-		elif is_kit_side_aux and is_front_facing and not slot_nodes.has("Slot_AuxLED_L"):
-			# Compact ROVs without Slot_AuxLED_L/R (e.g. MANTIS-4, ENGIN-X) do not mount floating side Lumen pods.
+			pod_inst = _mount_equipment(wrapper_root, model_root, cfg, slot_nodes, slots_meta, key, target_slot, "acc_lumen_led.glb", equipment_mounts)
+		elif not slot_nodes.has("Slot_AuxLED_L") and not slot_nodes.has("Slot_AuxLED_R"):
+			# Compact ROVs without Slot_AuxLED_L/R (e.g. MANTIS-4, ENGIN-X) do not mount floating extra Lumen pods or beams.
+			pod_inst = null
+		elif is_kit_side_aux and is_front_facing:
 			pod_inst = null
 		else:
 			pod_inst = _load_scene("res://assets/models/accessories/acc_lumen_led.glb")
@@ -821,6 +990,8 @@ static func _sync_lights(
 				pod_inst.position = lp
 				pod_inst.basis = _euler_xyz_deg(lr)
 				model_root.add_child(pod_inst)
+				pod_inst.set_meta("mount_id", key)
+				equipment_mounts[key] = pod_inst
 
 		if pod_inst != null:
 			var em_mi: MeshInstance3D = find_prefix(pod_inst, "LumenCore_Emitter") as MeshInstance3D
@@ -833,11 +1004,13 @@ static func _sync_lights(
 			else:
 				var bd: Basis = _euler_xyz_deg(lr)
 				lamp_origins.append(Transform3D(bd, lp + (-bd.z) * 0.042))
+			lamp_mounted.append(true)
 		else:
 			lamp_lenses.append(null)
-			lamp_origins.append(Transform3D(_euler_xyz_deg(lr), lp))
+			lamp_origins.append(null)
+			lamp_mounted.append(false)
 
-	return {"lamp_lenses": lamp_lenses, "lamp_origins": lamp_origins}
+	return {"lamp_lenses": lamp_lenses, "lamp_origins": lamp_origins, "lamp_mounted": lamp_mounted}
 
 
 static func find_anim_player(root: Node) -> AnimationPlayer:
@@ -961,8 +1134,8 @@ static func build_inflated_lift_bag() -> Node3D:
 static func build_builtin_rov(cfg: ROVConfig, initial_tool_id: int = 0) -> Dictionary:
 	if cfg == null or not has_builtin_glb(cfg.variant_id):
 		return {"ok": false}
-	var vid: String = cfg.variant_id
-	var stem: String = str(VARIANT_TO_STEM[vid])
+	var vid: String = cfg.platform_id()
+	var stem: String = _hull_stem(cfg)
 	var wrapper: Node3D = _load_scene("res://assets/models/rovs/%s.glb" % stem)
 	if wrapper == null:
 		return {"ok": false}
@@ -987,6 +1160,7 @@ static func build_builtin_rov(cfg: ROVConfig, initial_tool_id: int = 0) -> Dicti
 	# 1) Remap all 46 Cycles PBR materials (per-surface!)
 	_last_unmapped_materials.clear()
 	remap_materials(wrapper, vid, cfg.hull_color)
+	_install_service_layer(model_root, cfg)
 
 	# 2) Pressure enclosure acrylic <-> aluminum override
 	_sync_enclosure_material(model_root, cfg)
@@ -1002,12 +1176,12 @@ static func build_builtin_rov(cfg: ROVConfig, initial_tool_id: int = 0) -> Dicti
 			s_stack.append(c)
 
 	var manifest: Dictionary = get_manifest()
-	var rov_meta: Dictionary = manifest.get(stem, {}) as Dictionary
+	var rov_meta: Dictionary = manifest.get(get_stem(vid), {}) as Dictionary
 	var slots_meta: Dictionary = rov_meta.get("slots", {}) as Dictionary
 
 	# 4) Collect embedded thrusters in exact MOUNT_ORDER matching cfg.thrusters
 	var embedded_thrusters: Array[Dictionary] = []
-	var m_names: Array = MOUNT_ORDER.get(vid, []) as Array
+	var m_names: Array = MOUNT_ORDER.get("akin6" if cfg.akin_quad else vid, []) as Array
 	for mname in m_names:
 		var mount: Node3D = find_exact(model_root, str(mname))
 		var prop: Node3D = null
@@ -1041,7 +1215,8 @@ static func build_builtin_rov(cfg: ROVConfig, initial_tool_id: int = 0) -> Dicti
 		_set_subtree_render_layer(cam_gimbal, 2)
 
 	# 6) Built-in + extra LEDs (unique .duplicate() material_override on every emitter!)
-	var light_res: Dictionary = _sync_lights(model_root, wrapper, cfg, slot_nodes, slots_meta)
+	var equipment_mounts := {}
+	var light_res: Dictionary = _sync_lights(model_root, wrapper, cfg, slot_nodes, slots_meta, equipment_mounts)
 
 	# 7) Foam & ballast sync (Section 8.7)
 	var fb_res: Dictionary = _sync_foam_and_ballast(model_root, cfg, slot_nodes)
@@ -1057,9 +1232,8 @@ static func build_builtin_rov(cfg: ROVConfig, initial_tool_id: int = 0) -> Dicti
 
 	# Ping360 Sonar
 	if bool(acc.get("has_sonar", false)):
-		var sres: Dictionary = _mount_accessory_in_slot(model_root, slot_nodes, slots_meta, "Slot_Ping360", "acc_ping360_sonar.glb", vid, cfg.hull_color)
-		if bool(sres.get("ok", false)):
-			var s_inst: Node3D = sres["accessory"] as Node3D
+		var s_inst := _mount_equipment(wrapper, model_root, cfg, slot_nodes, slots_meta, "sonar", "Slot_Ping360", "acc_ping360_sonar.glb", equipment_mounts)
+		if s_inst != null:
 			sonar_head = find_prefix(s_inst, "SonarHead")
 			sonar_anim_player = find_anim_player(s_inst)
 
@@ -1069,15 +1243,12 @@ static func build_builtin_rov(cfg: ROVConfig, initial_tool_id: int = 0) -> Dicti
 
 	# Ping1D Altimeter
 	if bool(acc.get("has_altimeter", false)):
-		var ares: Dictionary = _mount_accessory_in_slot(model_root, slot_nodes, slots_meta, "Slot_Ping1D", "acc_ping1d_altimeter.glb", vid, cfg.hull_color)
-		if bool(ares.get("ok", false)):
-			altimeter_node = ares["accessory"] as Node3D
+		altimeter_node = _mount_equipment(wrapper, model_root, cfg, slot_nodes, slots_meta, "altimeter", "Slot_Ping1D", "acc_ping1d_altimeter.glb", equipment_mounts)
 
 	# Dual 10 cm Scaling Lasers
 	if bool(acc.get("has_lasers", false)):
-		var lres: Dictionary = _mount_accessory_in_slot(model_root, slot_nodes, slots_meta, "Slot_ScalingLasers", "acc_scaling_lasers.glb", vid, cfg.hull_color)
-		if bool(lres.get("ok", false)):
-			var l_inst: Node3D = lres["accessory"] as Node3D
+		var l_inst := _mount_equipment(wrapper, model_root, cfg, slot_nodes, slots_meta, "lasers", "Slot_ScalingLasers", "acc_scaling_lasers.glb", equipment_mounts)
+		if l_inst != null:
 			var tl: Node3D = find_prefix(l_inst, "LaserLeft_Tip")
 			var tr: Node3D = find_prefix(l_inst, "LaserRight_Tip")
 			if tl != null: laser_tips.append(tl)
@@ -1091,12 +1262,10 @@ static func build_builtin_rov(cfg: ROVConfig, initial_tool_id: int = 0) -> Dicti
 		var slot_cam: String = str(AUX_PRESET_TO_SLOT.get(preset_s, "Slot_AuxCam_Down"))
 		if not slot_nodes.has(slot_cam):
 			slot_cam = "Slot_AuxCam_Rear" if slot_nodes.has("Slot_AuxCam_Rear") else ""
-		if not slot_cam.is_empty():
-			var cres: Dictionary = _mount_accessory_in_slot(model_root, slot_nodes, slots_meta, slot_cam, "acc_aux_fixed_camera.glb", vid, cfg.hull_color)
-			if bool(cres.get("ok", false)):
-				var c_inst: Node3D = cres["accessory"] as Node3D
-				_set_subtree_render_layer(c_inst, 3) # AuxFixedCamera culls layer 3 so its own lens never clips
-				aux_cam_lens = find_prefix(c_inst, "CamLens_Origin")
+		var c_inst := _mount_equipment(wrapper, model_root, cfg, slot_nodes, slots_meta, "camera", slot_cam, "acc_aux_fixed_camera.glb", equipment_mounts)
+		if c_inst != null:
+			_set_subtree_render_layer(c_inst, 3)
+			aux_cam_lens = find_prefix(c_inst, "CamLens_Origin")
 
 	# Extra 4S LiPo Battery Tube (triggers sub-skid adapter on KOBRA-6 / ANAKONDA-8)
 	if bool(acc.get("extra_battery", false)):
@@ -1134,8 +1303,11 @@ static func build_builtin_rov(cfg: ROVConfig, initial_tool_id: int = 0) -> Dicti
 
 	# 10) Exact AABB & Collision AABB (extend bottom Y to subskid_y_bot when extra battery sub-skid is attached)
 	var aabb: AABB = GLB_AABBS.get(vid, AABB(Vector3(-0.2, -0.14, -0.25), Vector3(0.4, 0.28, 0.5))) as AABB
+	if cfg.akin_quad:
+		# Quad ducts and the lowered skid shoes extend past the original fairing.
+		aabb = AABB(Vector3(-0.192, -0.142, -0.428), Vector3(0.384, 0.2802, 0.904))
 	var col_aabb: AABB = aabb
-	var skid_y: float = float(rov_meta.get("skid_y_bot", aabb.position.y))
+	var skid_y: float = aabb.position.y if cfg.akin_quad else float(rov_meta.get("skid_y_bot", aabb.position.y))
 	var subskid_y: float = float(rov_meta.get("subskid_y_bot", skid_y))
 	if has_subskid and subskid_y < skid_y - 0.005:
 		var old_top: float = col_aabb.position.y + col_aabb.size.y
@@ -1174,6 +1346,7 @@ static func build_builtin_rov(cfg: ROVConfig, initial_tool_id: int = 0) -> Dicti
 		"altimeter_node": altimeter_node,
 		"lamp_lenses": light_res.get("lamp_lenses", []),
 		"lamp_origins": light_res.get("lamp_origins", []),
+		"lamp_mounted": light_res.get("lamp_mounted", []),
 		"jaw_left": tool_refs.get("jaw_left"),
 		"jaw_right": tool_refs.get("jaw_right"),
 		"grab_anchor": tool_refs.get("grab_anchor"),
@@ -1191,5 +1364,264 @@ static func build_builtin_rov(cfg: ROVConfig, initial_tool_id: int = 0) -> Dicti
 		"tether_anchor_local": tether_local,
 		"laser_tips": laser_tips,
 		"aux_cam_lens": aux_cam_lens,
+		"equipment_mounts": equipment_mounts,
 		"has_subskid": has_subskid,
 	}
+
+
+static func _clear_subtree_owner(root: Node) -> void:
+	if root == null:
+		return
+	var stack: Array[Node] = [root]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		n.owner = null
+		for c in n.get_children():
+			stack.append(c)
+
+
+static func build_standalone_thruster(model_name: String, target_diameter_m: float = -1.0) -> Dictionary:
+	## Extracts a crisp standalone Blender GLB thruster pod aligned with local -Z = forward thrust.
+	## Supported models:
+	##   - "MITRAS"        -> kobra6_mitras_std.glb :: Mount_M1_FR (native shroud ~0.0830 m)
+	##   - "T200"          -> kobra6_mitras_std.glb :: Mount_M1_FR (default target ~0.100 m)
+	##   - "UTRAS" / "T500"-> golyat8_utras.glb     :: Mount_M1_FR (native shroud ~0.1200 m; T500 default ~0.130 m)
+	##   - "M100" / "M200" -> mantis4_m100.glb      :: Mount_M1_SR (native shroud ~0.0567 m; M200 default ~0.075 m)
+	## Returns: { "ok": bool, "pod": Node3D, "propeller": Node3D, "flip_sign": float, "native_diam_m": float }
+	var mdl: String = model_name.strip_edges().to_upper()
+	var glb_path: String = "res://assets/models/rovs/kobra6_mitras_std.glb"
+	var mount_name: String = "Mount_M1_FR"
+	var variant_hint: String = "bluerov2_std"
+	var native_diam_m: float = 0.0830
+	var default_diam_m: float = -1.0
+
+	match mdl:
+		"MITRAS":
+			glb_path = "res://assets/models/rovs/kobra6_mitras_std.glb"
+			mount_name = "Mount_M1_FR"
+			variant_hint = "bluerov2_std"
+			native_diam_m = 0.0830
+		"UTRAS":
+			glb_path = "res://assets/models/rovs/golyat8_utras.glb"
+			mount_name = "Mount_M1_FR"
+			variant_hint = "goliath_catamaran"
+			native_diam_m = 0.1200
+		"T500":
+			glb_path = "res://assets/models/rovs/golyat8_utras.glb"
+			mount_name = "Mount_M1_FR"
+			variant_hint = "goliath_catamaran"
+			native_diam_m = 0.1200
+			default_diam_m = 0.130
+		"M100":
+			glb_path = "res://assets/models/rovs/mantis4_m100.glb"
+			mount_name = "Mount_M1_SR"
+			variant_hint = "micro_observer"
+			native_diam_m = 0.0567
+		"M200":
+			glb_path = "res://assets/models/rovs/mantis4_m100.glb"
+			mount_name = "Mount_M1_SR"
+			variant_hint = "micro_observer"
+			native_diam_m = 0.0567
+			default_diam_m = 0.075
+		"T200", _:
+			glb_path = "res://assets/models/rovs/kobra6_mitras_std.glb"
+			mount_name = "Mount_M1_FR"
+			variant_hint = "bluerov2_std"
+			native_diam_m = 0.0830
+			default_diam_m = 0.100
+
+	var wrapper: Node3D = _load_scene(glb_path)
+	if wrapper == null:
+		return {"ok": false, "pod": null, "propeller": null, "flip_sign": 1.0, "native_diam_m": 0.0}
+
+	var mount: Node3D = find_exact(wrapper, mount_name)
+	if mount == null:
+		wrapper.free()
+		return {"ok": false, "pod": null, "propeller": null, "flip_sign": 1.0, "native_diam_m": 0.0}
+
+	# Detach ONLY the target mount subtree and immediately free the remaining hull nodes (zero leaks!)
+	var mount_parent: Node = mount.get_parent()
+	if mount_parent != null:
+		mount_parent.remove_child(mount)
+	_clear_subtree_owner(mount)
+	wrapper.free()
+
+	# Strip any accidental physics nodes & reset mount local transform (verified local -Z = forward thrust!)
+	var pstack: Array[Node] = [mount]
+	while not pstack.is_empty():
+		var pn: Node = pstack.pop_back()
+		if pn is PhysicsBody3D or pn is CollisionShape3D:
+			var pp: Node = pn.get_parent()
+			if pp != null:
+				pp.remove_child(pn)
+			pn.free()
+			continue
+		for c in pn.get_children():
+			pstack.append(c)
+
+	mount.transform = Transform3D.IDENTITY
+	remap_materials(mount, variant_hint)
+
+	# Uniform scaling to requested shroud diameter (clamped safely to [0.55, 1.8] of native size)
+	var eff_target_d: float = target_diameter_m if target_diameter_m > 0.03 else default_diam_m
+	var sc: float = 1.0
+	if eff_target_d > 0.03 and native_diam_m > 0.01:
+		sc = clampf(eff_target_d / native_diam_m, 0.55, 1.8)
+	mount.scale = Vector3(sc, sc, sc)
+
+	var prop: Node3D = find_contains(mount, "Propeller")
+	var shroud: MeshInstance3D = null
+	var def_shroud_mat: Material = null
+	var ms: Array[Node] = [mount]
+	while not ms.is_empty():
+		var mn: Node = ms.pop_back()
+		if mn is MeshInstance3D and shroud == null:
+			var mstr: String = String(mn.name)
+			for hint in SHROUD_HINTS:
+				if mstr.contains(hint):
+					shroud = mn as MeshInstance3D
+					if shroud.mesh != null and shroud.mesh.get_surface_count() > 0:
+						def_shroud_mat = shroud.get_surface_override_material(0)
+					break
+		for c in mn.get_children():
+			ms.append(c)
+
+	# Wrap mount in a clean identity pod so caller can freely position/orient `pod` without overwriting scale
+	var pod := Node3D.new()
+	pod.name = "GLBThruster_%s" % (mdl if not mdl.is_empty() else "T200")
+	pod.add_child(mount)
+
+	return {
+		"ok": true,
+		"pod": pod,
+		"propeller": prop,
+		"shroud": shroud,
+		"default_shroud_mat": def_shroud_mat,
+		"flip_sign": 1.0,
+		"native_diam_m": native_diam_m,
+	}
+
+
+static func _is_standalone_enclosure_node(node_name: String, include_electronics: bool) -> bool:
+	if (
+		node_name == "Tube4_Acrylic"
+		or node_name == "Tube4_FrontDome"
+		or node_name == "Tube4_DomeBezel"
+		or node_name == "Tube4_Flange_Fwd"
+		or node_name == "Tube4_Flange_Aft"
+		or node_name == "Tube4_Liner_Fwd"
+		or node_name == "Tube4_Liner_Aft"
+		or node_name.begins_with("Tube4_ORing_")
+	):
+		return true
+	if include_electronics:
+		if (
+			node_name.begins_with("Tray_")
+			or node_name.begins_with("Pixhawk_")
+			or node_name.begins_with("ESC_")
+			or node_name.begins_with("PCB_")
+			or node_name.begins_with("Heatsink_Fin_")
+			or node_name.begins_with("StatusLED_")
+			or node_name.begins_with("Cap_")
+			or node_name.begins_with("GoldPin_")
+			or node_name == "Internal_XT90"
+		):
+			return true
+	return false
+
+
+static func build_standalone_enclosure(
+	target_length_m: float,
+	target_diam_m: float,
+	material_type: String = "acrylic",
+	include_electronics: bool = true
+) -> Dictionary:
+	## Extracts the 4" Optical Acrylic / Aluminum Pressure Enclosure (and optional internal electronics tray)
+	## from kobra6_mitras_std.glb, re-centers it around (0, 0.022, 0) -> Vector3.ZERO, remaps PBR materials,
+	## and scales radial (X, Y) and axial (Z) dimensions to fit the target CAD enclosure.
+	## Measured native geometry (kobra6_mitras_std.glb):
+	##   - Tube4_Acrylic OD = 0.110 m (centered at Y = +0.022 m)
+	##   - Full Tube4 assembly length (FrontDome -0.193 to Flange_Aft +0.158) = 0.351 m
+	## Returns: { "ok": bool, "node": Node3D, "native_length_m": float, "native_diam_m": float }
+	const NATIVE_DIAM_M: float = 0.110
+	const NATIVE_LENGTH_M: float = 0.351
+	const TUBE4_CENTER_OFFSET := Vector3(0.0, 0.022, 0.0)
+
+	var wrapper: Node3D = _load_scene("res://assets/models/rovs/kobra6_mitras_std.glb")
+	if wrapper == null:
+		return {"ok": false, "node": null, "native_length_m": 0.0, "native_diam_m": 0.0}
+
+	var kroot: Node3D = find_exact(wrapper, "KOBRA6_Root")
+	if kroot == null:
+		kroot = wrapper
+
+	# Collect matching nodes + their transforms relative to KOBRA6_Root BEFORE detaching
+	var kept_nodes: Array[Node3D] = []
+	var kept_xforms: Array[Transform3D] = []
+	var stack: Array[Node] = [kroot]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		if n != kroot and n is Node3D and _is_standalone_enclosure_node(String(n.name), include_electronics):
+			kept_nodes.append(n as Node3D)
+			kept_xforms.append(local_transform_in(n as Node3D, kroot))
+			continue # keep node subtree intact without duplicating descendants
+		for c in n.get_children():
+			stack.append(c)
+
+	if kept_nodes.is_empty():
+		wrapper.free()
+		return {"ok": false, "node": null, "native_length_m": 0.0, "native_diam_m": 0.0}
+
+	var inner := Node3D.new()
+	inner.name = "EnclosureOffset"
+	inner.position = -TUBE4_CENTER_OFFSET
+
+	for i in range(kept_nodes.size()):
+		var kn: Node3D = kept_nodes[i]
+		var kp: Node = kn.get_parent()
+		if kp != null:
+			kp.remove_child(kn)
+		_clear_subtree_owner(kn)
+		kn.transform = kept_xforms[i]
+		inner.add_child(kn)
+
+	# Immediately free the entire remaining hull/foam/thruster scene (zero leaks!)
+	wrapper.free()
+
+	remap_materials(inner, "bluerov2_std")
+
+	var mtype: String = material_type.strip_edges().to_lower()
+	var tube4 := find_exact(inner, "Tube4_Acrylic") as MeshInstance3D
+	if tube4 != null and tube4.mesh != null and tube4.mesh.get_surface_count() > 0:
+		if mtype == "aluminum" or mtype == "alu":
+			var alu_m: Material = _get_remapped_material("AnodizedAlu_Titanium", "bluerov2_std", Color(0.76, 0.11, 0.14))
+			tube4.set_surface_override_material(0, alu_m)
+			tube4.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		else:
+			var acr_m: Material = _get_remapped_material("OpticalAcrylic_PMMA", "bluerov2_std", Color(0.76, 0.11, 0.14))
+			tube4.set_surface_override_material(0, acr_m)
+			tube4.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	var dome := find_exact(inner, "Tube4_FrontDome") as MeshInstance3D
+	if dome != null:
+		dome.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	var radial_sc: float = clampf(target_diam_m / NATIVE_DIAM_M, 0.45, 2.2) if target_diam_m > 0.02 else 1.0
+	var axial_sc: float = clampf(target_length_m / NATIVE_LENGTH_M, 0.45, 2.5) if target_length_m > 0.02 else 1.0
+
+	var scale_pivot := Node3D.new()
+	scale_pivot.name = "EnclosureScale"
+	scale_pivot.scale = Vector3(radial_sc, radial_sc, axial_sc)
+	scale_pivot.add_child(inner)
+
+	var root := Node3D.new()
+	root.name = "GLBEnclosure_%s" % ("aluminum" if (mtype == "aluminum" or mtype == "alu") else "acrylic")
+	root.add_child(scale_pivot)
+
+	return {
+		"ok": true,
+		"node": root,
+		"native_length_m": NATIVE_LENGTH_M,
+		"native_diam_m": NATIVE_DIAM_M,
+	}
+

@@ -16,7 +16,8 @@ static func load_triangles(path: String) -> Dictionary:
 	if file_len >= 84:
 		f.seek(80)
 		var tri_count: int = f.get_32()
-		if 84 + tri_count * 50 == file_len:
+		var rem: int = file_len - 84
+		if rem >= 0 and rem % 50 == 0 and tri_count == rem / 50:
 			is_binary = true
 
 	var vertices := PackedVector3Array()
@@ -64,34 +65,33 @@ static func load_triangles(path: String) -> Dictionary:
 		var current_normal := Vector3.UP
 		var tri_verts: Array[Vector3] = []
 		for raw_line in lines:
-			var line: String = raw_line.strip_edges()
+			var line: String = raw_line.replace("\t", " ").replace("\r", " ").strip_edges().to_lower()
 			if line.is_empty():
 				continue
-			if line.begins_with("facet normal"):
-				var parts: PackedStringArray = line.split(" ", false)
-				if parts.size() >= 5:
-					current_normal = Vector3(float(parts[2]), float(parts[3]), float(parts[4]))
-					if current_normal.length_squared() > 1e-12:
-						current_normal = current_normal.normalized()
-			elif line.begins_with("vertex"):
-				var parts_v: PackedStringArray = line.split(" ", false)
-				if parts_v.size() >= 4:
-					tri_verts.append(Vector3(float(parts_v[1]), float(parts_v[2]), float(parts_v[3])))
-					if tri_verts.size() == 3:
-						var v0: Vector3 = tri_verts[0]
-						var v1: Vector3 = tri_verts[1]
-						var v2: Vector3 = tri_verts[2]
-						var n: Vector3 = current_normal
-						if n.length_squared() < 1e-8:
-							n = (v1 - v0).cross(v2 - v0).normalized()
-						vertices.append(v0)
-						vertices.append(v1)
-						vertices.append(v2)
-						normals.append(n)
-						normals.append(n)
-						normals.append(n)
-						tri_verts.clear()
-			elif line.begins_with("endloop"):
+			var parts: PackedStringArray = line.split(" ", false)
+			if parts.is_empty():
+				continue
+			if parts[0] == "facet" and parts.size() >= 5 and parts[1] == "normal":
+				current_normal = Vector3(float(parts[2]), float(parts[3]), float(parts[4]))
+				if current_normal.length_squared() > 1e-12:
+					current_normal = current_normal.normalized()
+			elif parts[0] == "vertex" and parts.size() >= 4:
+				tri_verts.append(Vector3(float(parts[1]), float(parts[2]), float(parts[3])))
+				if tri_verts.size() == 3:
+					var v0: Vector3 = tri_verts[0]
+					var v1: Vector3 = tri_verts[1]
+					var v2: Vector3 = tri_verts[2]
+					var n: Vector3 = current_normal
+					if n.length_squared() < 1e-8:
+						n = (v1 - v0).cross(v2 - v0).normalized()
+					vertices.append(v0)
+					vertices.append(v1)
+					vertices.append(v2)
+					normals.append(n)
+					normals.append(n)
+					normals.append(n)
+					tri_verts.clear()
+			elif parts[0] == "endloop":
 				tri_verts.clear()
 
 	if vertices.is_empty():

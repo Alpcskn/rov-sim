@@ -71,6 +71,6 @@ python tests/test_qgc_cockpit_link.py --spawn-sim
 
 ## 6. Sürüm Yayınlama (Bakımcılar İçin)
 
-1. Godot 4.3 içinden `Project → Export → Windows Desktop` ile `rovlab.exe` ve `rovlab.pck` dosyalarını dışa aktar (export çıktıları git'e eklenmez).
-2. `rovlab.exe`, `rovlab.pck` ve varsa `rovlab.console.exe` dosyalarını tek bir `.zip` paketinde topla.
-3. GitHub'da yeni bir tag (ör. `v0.1.0`) ve **Release** oluşturup `.zip` paketini oraya yükle.
+1. Godot 4.3 içinden `Project → Export → Windows Desktop` ile `rovlab.exe` dosyasını dışa aktar (`export_presets.cfg` içinde `embed_pck=true` ayarlı olduğundan `.pck` verisi doğrudan `.exe` içine gömülür; export çıktıları git'e eklenmez).
+2. `rovlab.exe` ve varsa `rovlab.console.exe` dosyalarını tek bir `.zip` paketinde topla.
+3. GitHub'da yeni bir tag (ör. `v0.2.0`) ve **Release** oluşturup `.zip` paketini oraya yükle.

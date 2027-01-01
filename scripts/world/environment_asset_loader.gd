@@ -46,6 +46,12 @@ const BARAJ_HIDDEN_PREFIXES: PackedStringArray = [
 
 const ABISAL_HIDDEN_PREFIXES: PackedStringArray = [
 	"Blackbox_Ref", "CoreSample_Ref",
+	# The new paired beacons replace the earlier nominal (100, 200, 340) shelf labels.
+	"DepthPylon_100m_", "DepthPylon_200m_", "DepthPylon_340m_",
+]
+
+const OPEN_TERRAIN_MESHES: PackedStringArray = [
+	"SeabedTerrain", "Pool_Floor_34x22", "ReservoirTerrain", "TrenchTerrain",
 ]
 
 static var _manifest_cache: Dictionary = {}
@@ -66,6 +72,11 @@ static func load_manifest() -> Dictionary:
 	var parsed: Variant = JSON.parse_string(txt)
 	if parsed is Dictionary:
 		_manifest_cache = parsed as Dictionary
+		var extra: Variant = JSON.parse_string(FileAccess.get_file_as_string("res://data/kesif_sites.json"))
+		if extra is Dictionary:
+			_manifest_cache.merge(extra)
+		else:
+			push_error("Keşif saha verileri okunamadı.")
 		return _manifest_cache
 	push_warning("EnvironmentAssetLoader: Invalid JSON in %s" % MANIFEST_PATH)
 	return {}
@@ -101,6 +112,18 @@ static func find_prefix(root: Node, prefix: String) -> Node3D:
 	return null
 
 
+static func find_contains(root: Node, needle: String) -> Node3D:
+	if root == null or needle.is_empty():
+		return null
+	if String(root.name).contains(needle) and root is Node3D:
+		return root as Node3D
+	for ch in root.get_children():
+		var hit := find_contains(ch, needle)
+		if hit != null:
+			return hit
+	return null
+
+
 static func _name_has_any(nm: String, hints: PackedStringArray) -> bool:
 	for h in hints:
 		if nm.contains(h):
@@ -127,6 +150,67 @@ static func _is_launch_rig_mesh(site_id: String, nm: String) -> bool:
 	if site_id == "atolye":
 		return nm.begins_with("Bench_") or nm.begins_with("Gantry_")
 	return false
+
+
+static func _is_open_terrain_mesh(nm: String) -> bool:
+	return nm in OPEN_TERRAIN_MESHES or nm.contains("Terrain") or nm.begins_with("Pool_Floor")
+
+
+static func _is_hoop_ring_mesh(nm: String) -> bool:
+	return (nm.begins_with("Pool_Hoop_") and nm.contains("_Ring")) or (nm.begins_with("SlalomRing_") and nm.contains("_Hoop"))
+
+
+static func _build_hoop_capsule_body(nm: String, mesh: Mesh) -> StaticBody3D:
+	var aabb: AABB = mesh.get_aabb()
+	var sz: Vector3 = aabb.size
+	var center: Vector3 = aabb.get_center()
+	var normal_axis := Vector3.UP
+	var u_axis := Vector3.RIGHT
+	var v_axis := Vector3.BACK
+	var sz_thin: float = sz.y
+	var sz_u: float = sz.x
+	var sz_v: float = sz.z
+	if sz.x <= sz.y and sz.x <= sz.z:
+		normal_axis = Vector3.RIGHT
+		u_axis = Vector3.UP
+		v_axis = Vector3.BACK
+		sz_thin = sz.x
+		sz_u = sz.y
+		sz_v = sz.z
+	elif sz.z <= sz.x and sz.z <= sz.y:
+		normal_axis = Vector3.BACK
+		u_axis = Vector3.RIGHT
+		v_axis = Vector3.UP
+		sz_thin = sz.z
+		sz_u = sz.x
+		sz_v = sz.y
+	var r_tube: float = maxf(0.085, sz_thin * 0.5)
+	var r_maj: float = maxf(0.25, 0.25 * (sz_u + sz_v) - 0.5 * sz_thin)
+	var sb := StaticBody3D.new()
+	sb.name = "%s_Col" % nm
+	sb.collision_layer = 1
+	sb.collision_mask = 1
+	const SEG_COUNT: int = 12
+	for si in range(SEG_COUNT):
+		var a0: float = float(si) * TAU / float(SEG_COUNT)
+		var a1: float = float(si + 1) * TAU / float(SEG_COUNT)
+		var p0: Vector3 = center + (u_axis * cos(a0) + v_axis * sin(a0)) * r_maj
+		var p1: Vector3 = center + (u_axis * cos(a1) + v_axis * sin(a1)) * r_maj
+		var seg_vec: Vector3 = p1 - p0
+		var chord: float = seg_vec.length()
+		var tangent: Vector3 = seg_vec / maxf(1e-5, chord)
+		var cap := CapsuleShape3D.new()
+		cap.radius = r_tube
+		cap.height = maxf(2.0 * r_tube + 0.01, chord + 2.0 * r_tube)
+		var cs := CollisionShape3D.new()
+		cs.name = "Seg_%d" % si
+		cs.shape = cap
+		var b_x: Vector3 = normal_axis
+		var b_y: Vector3 = tangent
+		var b_z: Vector3 = b_x.cross(b_y).normalized()
+		cs.transform = Transform3D(Basis(b_x, b_y, b_z), (p0 + p1) * 0.5)
+		sb.add_child(cs)
+	return sb
 
 
 static func _collect_meshes(node: Node, out: Array[MeshInstance3D]) -> void:
@@ -170,6 +254,20 @@ static func load_site_glb(site_id: String) -> Dictionary:
 
 	var meshes: Array[MeshInstance3D] = []
 	_collect_meshes(root, meshes)
+	if site_id in ["baslangic","havuz","baraj_dalisi","abisal_cukur"]:
+		var details := load("res://assets/models/refit/%s.glb" % site_id) as PackedScene
+		if details != null:
+			var layer := details.instantiate() as Node3D
+			layer.name = "ServiceLayer"
+			root.add_child(layer)
+			# Physical sign boards and pillars get colliders. Paint, tape and serials do not.
+			var added: Array[MeshInstance3D] = []
+			_collect_meshes(layer,added)
+			for part in added:
+				if part.name.begins_with("SolidBase") or part.name.begins_with("SolidStem") or part.name.begins_with("SolidBoard0") or part.name.begins_with("GatePlate0"):
+					meshes.append(part)
+				else:
+					part.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	var launch_rig_rids: Array[RID] = []
 	var mat_fix_cache: Dictionary = {}
@@ -204,7 +302,13 @@ static func load_site_glb(site_id: String) -> Dictionary:
 				if mat is BaseMaterial3D:
 					var bm := mat as BaseMaterial3D
 					var mname: String = String(bm.resource_name)
-					if mname.contains("ConcreteCrack") or nm.contains("Decal"):
+					if nm.begins_with("Instrument_") and mname.begins_with("Ksf_"):
+						# Avoid a specular hotspot over the inspection number at 1–2 metres.
+						var plate := bm.duplicate() as BaseMaterial3D
+						plate.roughness = 0.94
+						plate.metallic_specular = 0.0
+						mi.set_surface_override_material(si, plate)
+					elif mname.contains("ConcreteCrack") or nm.contains("Decal"):
 						var cache_key: int = bm.get_instance_id()
 						var fixed_mat: BaseMaterial3D
 						if mat_fix_cache.has(cache_key):
@@ -222,6 +326,14 @@ static func load_site_glb(site_id: String) -> Dictionary:
 		if _name_has_any(nm, NON_SOLID_HINTS) or mi.mesh == null:
 			continue
 
+		if _is_hoop_ring_mesh(nm):
+			var hoop_sb := _build_hoop_capsule_body(nm, mi.mesh)
+			mi.add_child(hoop_sb)
+			collider_count += 1
+			if _is_launch_rig_mesh(site_id, nm):
+				launch_rig_rids.append(hoop_sb.get_rid())
+			continue
+
 		var shape: Shape3D = null
 		var col_offset := Vector3.ZERO
 		if site_id == "baslangic" and nm == "CalibSlab_Base":
@@ -232,7 +344,7 @@ static func load_site_glb(site_id: String) -> Dictionary:
 		else:
 			shape = mi.mesh.create_trimesh_shape()
 			if shape is ConcavePolygonShape3D:
-				(shape as ConcavePolygonShape3D).backface_collision = true
+				(shape as ConcavePolygonShape3D).backface_collision = _is_open_terrain_mesh(nm)
 		if shape == null:
 			continue
 

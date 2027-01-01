@@ -26,6 +26,7 @@ func _ready() -> void:
 	layer = 40
 	visible = false
 	_build_ui()
+	CockpitTheme.disable_focus_tree(self)
 
 
 func open_for_config(cfg: ROVConfig) -> void:
@@ -107,7 +108,8 @@ func _build_ui() -> void:
 	main_panel.offset_top = 34.0
 	main_panel.offset_right = -48.0
 	main_panel.offset_bottom = -34.0
-	main_panel.add_theme_stylebox_override("panel", CockpitTheme.make_panel_style(CockpitTheme.BG_OBSIDIAN, CockpitTheme.BORDER_SUBTLE, 2, 8, 12))
+	main_panel.add_theme_stylebox_override("panel", CockpitTheme.make_panel_style(CockpitTheme.BG_OBSIDIAN, CockpitTheme.OCEAN_BORDER, 1, 8, 12))
+	CockpitTheme.attach_corner_frame(main_panel, Color(0.34, 0.84, 0.97, 0.72), 12.0, 1.7)
 	_root.add_child(main_panel)
 
 	var vbox := VBoxContainer.new()
@@ -121,7 +123,7 @@ func _build_ui() -> void:
 
 	var red_bar := ColorRect.new()
 	red_bar.custom_minimum_size = Vector2(5, 26)
-	red_bar.color = CockpitTheme.RED_BRIGHT
+	red_bar.color = CockpitTheme.OCEAN_CYAN
 	hdr.add_child(red_bar)
 
 	_title_lbl = Label.new()

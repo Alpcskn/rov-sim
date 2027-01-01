@@ -80,12 +80,11 @@ func step(dt: float, rov: ROVVehicle, world: UnderwaterWorld) -> void:
 			if _leaks_done[i]:
 				done_leaks += 1
 				continue
-			var valve_sealed: bool = false
+			var valve_closed: bool = false
 			for node in world.interactables:
 				if is_instance_valid(node) and str(node.get_meta("kind", "")) == "valve" and int(node.get_meta("leak_idx", -1)) == i:
-					valve_sealed = bool(node.get_meta("done", false))
-			var d: float = rov_pos.distance_to(world.leak_positions[i])
-			if valve_sealed or (d < 2.8 and rov.lights_enabled):
+					valve_closed = bool(node.get_meta("done", false))
+			if valve_closed:
 				_leaks_done[i] = true
 				world.set_leak_inspected(i, true)
 				done_leaks += 1
@@ -148,26 +147,26 @@ func _emit_status() -> void:
 	var vlv_cnt: int = _last_world.sealed_valves_count if _last_world != null else 0
 
 	var title: String = "Serbest Sualtı Sürüşü"
-	var detail: String = "Numune: %d/3  |  Vana: %d/4  |  [F] Kıskaç  |  [Esc] Komuta Menüsü" % [rec_cnt, vlv_cnt]
+	var detail: String = "Numune: %d/3  |  Vana: %d/4" % [rec_cnt, vlv_cnt]
 	if active_mission == MissionType.FREE_TEST and _last_world != null:
 		if _last_world.dive_site_id == "havuz":
 			title = "Havuz: Eğitim & Kalibrasyon"
 			var total_samples: int = maxi(6, _last_world.interactables.size())
-			detail = "Numune: %d/%d  |  [F] Kıskaç  |  [Esc] Menü" % [rec_cnt, total_samples]
-		elif _last_world.dive_site_id == "baraj_dalisi":
-			title = "Baraj Dalışı: Penstock İnceleme"
+			detail = "Numune: %d/%d" % [rec_cnt, total_samples]
+		elif _last_world.dive_site_id != "abisal_cukur" and not _last_world.site_inspection_targets.is_empty():
+			title = str(UnderwaterWorld.get_dive_site_meta(_last_world.dive_site_id)["title"])
 			var done_cnt: int = 0
 			for st in _last_world.site_inspection_targets:
 				if bool(st.get("photographed", false)):
 					done_cnt += 1
-			detail = "Hedef: %d/%d  |  [L] Fener  [K] Lazer  [C] Foto" % [done_cnt, _last_world.site_inspection_targets.size()]
+			detail = "Hedef: %d/%d" % [done_cnt, _last_world.site_inspection_targets.size()]
 		elif _last_world.dive_site_id == "abisal_cukur":
 			title = "Abisal Çukur: 350 m Basınç Testi"
 			var ab_done: int = 0
 			for st in _last_world.site_inspection_targets:
 				if bool(st.get("photographed", false)):
 					ab_done += 1
-			detail = "Hedef: %d/%d  |  Numune: %d/3  |  [L] Fener" % [ab_done, _last_world.site_inspection_targets.size(), rec_cnt]
+			detail = "Hedef: %d/%d  |  Numune: %d/3" % [ab_done, _last_world.site_inspection_targets.size(), rec_cnt]
 	match active_mission:
 		MissionType.SLALOM_RINGS:
 			title = "Görev 1: Slalom Kapı Parkuru"
@@ -183,7 +182,7 @@ func _emit_status() -> void:
 			detail = "Çözülen Kaçak: %d / %d  |  Süre: %.1f sn" % [lc, _leaks_done.size(), elapsed_sec]
 		MissionType.BLACKBOX_RECOVERY:
 			title = "Görev 3: Kara Kutu Kurtarma (2.2 kg)"
-			detail = "Kara Kutuyu [F] ile al ve Kalibrasyon Havuzundaki sepete bırak!  |  Süre: %.1f sn" % elapsed_sec
+			detail = "Kara Kutuyu al ve Kalibrasyon Havuzundaki sepete bırak!  |  Süre: %.1f sn" % elapsed_sec
 		MissionType.DEEP_STATION_KEEP:
 			title = "Görev 4: Hidrotermal Baca Sabit Kalma"
 			detail = "Termal İstasyon Tutunma: %.1f / 8.0 sn  |  Süre: %.1f sn" % [_station_hold_sec, elapsed_sec]
@@ -198,11 +197,11 @@ func _emit_status() -> void:
 				cc = _last_world.hazards.cleaned_patches_count
 				for bp in _last_world.hazards.biofouled_patches:
 					if bool(bp["photographed"]): pc += 1
-			detail = "Temizlenen: %d/3  |  Onaylı Lazerli Foto: %d/2  |  [T] Fırça  [K] Lazer  [C] Foto  |  %.1f sn" % [cc, pc, elapsed_sec]
+			detail = "Temizlenen: %d/3  |  Onaylı Lazerli Foto: %d/2  |  %.1f sn" % [cc, pc, elapsed_sec]
 		MissionType.HEAVY_SALVAGE_OPS:
 			title = "Görev 7: Ağır Kurtarma (Kaldırma Balonu +22 kgf)"
 			var sc: int = _last_world.hazards.salvaged_heavy_count if (_last_world != null and _last_world.hazards != null) else 0
-			detail = "Yüzeye Çıkarılan Ağır Yük: %d/1  |  [T] Kaldırma Balonu  [F] Bağla & Basılı Tut  |  %.1f sn" % [sc, elapsed_sec]
+			detail = "Yüzeye Çıkarılan Ağır Yük: %d/1  |  %.1f sn" % [sc, elapsed_sec]
 
 	if completed:
 		detail += "  —  ● GÖREV TAMAMLANDI! [DERECE: %s]" % (final_grade if not final_grade.is_empty() else "A")

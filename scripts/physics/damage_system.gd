@@ -7,6 +7,7 @@ extends RefCounted
 ##   - Left / Right Lumen Headlamp Flicker & Burnout (impact > 2.0 m/s on front corners)
 ##   - Propeller Blade Damage (efficiency 1.0 -> 0.55 -> 0.0 + imbalance torque) & Ghost-Net Fouling
 
+const PRESSURE_EVENT := "⚠ BASINÇ UYARISI"
 const LEAK_RATE_KG_S: float = 0.08
 const MAX_LEAK_WATER_KG: float = 6.5
 
@@ -20,6 +21,7 @@ var pressure_warning_active: bool = false
 var light_states: PackedInt32Array = PackedInt32Array()
 # 1.0 = healthy, 0.55 = chipped blade, 0.0 = jammed/broken
 var thruster_efficiency: PackedFloat32Array = PackedFloat32Array()
+var _pre_foul_efficiency: PackedFloat32Array = PackedFloat32Array()
 var thruster_fouled: PackedByteArray = PackedByteArray()
 var esc_burned: PackedByteArray = PackedByteArray()
 var esc_thermal_stress: PackedFloat32Array = PackedFloat32Array()
@@ -42,6 +44,8 @@ func reset_for_config(num_thrusters: int, num_lights: int) -> void:
 	var nt: int = maxi(1, num_thrusters)
 	thruster_efficiency.resize(nt)
 	thruster_efficiency.fill(1.0)
+	_pre_foul_efficiency.resize(nt)
+	_pre_foul_efficiency.fill(1.0)
 	thruster_fouled.resize(nt)
 	thruster_fouled.fill(0)
 	esc_burned.resize(nt)
@@ -63,6 +67,7 @@ func repair_all(silent: bool = false) -> void:
 	pressure_warning_active = false
 	light_states.fill(2)
 	thruster_efficiency.fill(1.0)
+	_pre_foul_efficiency.fill(1.0)
 	thruster_fouled.fill(0)
 	esc_burned.fill(0)
 	esc_thermal_stress.fill(0.0)
@@ -91,7 +96,7 @@ func step(dt: float, depth_m: float, crush_depth_m: float, max_leak_kg: float = 
 
 	if ratio >= 0.80 and ratio < 0.95 and _creak_cooldown <= 0.0:
 		_creak_cooldown = 4.2
-		_push_event("⚠ BASINÇ UYARISI (%%%d): Gövde gıcırdıyor — yüzeye yükselin!" % int(roundf(ratio * 100.0)))
+		_push_event(PRESSURE_EVENT + " (%%%d): Gövde gıcırdıyor — yüzeye yükselin!" % int(roundf(ratio * 100.0)))
 
 	if ratio >= 0.95 and not leak_detected:
 		leak_detected = true
@@ -136,6 +141,14 @@ func get_burned_esc_count() -> int:
 	return c
 
 
+func register_impact(impact_speed_mps: float, contact_local: Vector3, thrusters: Array = []) -> Array[String]:
+	var typed_cfg: Array[Dictionary] = []
+	for t in thrusters:
+		if t is Dictionary:
+			typed_cfg.append(t as Dictionary)
+	return process_impact(impact_speed_mps, contact_local, typed_cfg)
+
+
 func process_impact(impact_speed_mps: float, contact_local: Vector3, thrusters_cfg: Array[Dictionary]) -> Array[String]:
 	var triggered: Array[String] = []
 	if _impact_cooldown > 0.0 or impact_speed_mps < 1.8:
@@ -168,13 +181,13 @@ func process_impact(impact_speed_mps: float, contact_local: Vector3, thrusters_c
 			_push_event(m_l)
 			triggered.append(m_l)
 
-	# 3) Propeller Blade Chip / Jam on nearest Thruster
+	# 3) Propeller Blade Chip / Jam on nearest Thruster (tight 0.22 m per-thruster radius)
 	if impact_speed_mps > 1.8 and not thrusters_cfg.is_empty():
 		var best_i: int = -1
-		var best_d: float = 0.34
+		var best_d: float = 0.22
 		for i in range(thrusters_cfg.size()):
 			var tp: Vector3 = ROVConfig.get_thruster_pos_local(thrusters_cfg[i])
-			var d: float = tp.distance_to(contact_local)
+			var d: float = contact_local.distance_to(tp)
 			if d < best_d:
 				best_d = d
 				best_i = i
@@ -199,18 +212,28 @@ func foul_thruster_with_net(thruster_idx: int) -> bool:
 		return false
 	if thruster_fouled[thruster_idx] == 1:
 		return false
+	if _pre_foul_efficiency.size() != thruster_efficiency.size():
+		var old_sz: int = _pre_foul_efficiency.size()
+		_pre_foul_efficiency.resize(thruster_efficiency.size())
+		for k in range(old_sz, _pre_foul_efficiency.size()):
+			_pre_foul_efficiency[k] = thruster_efficiency[k]
+	_pre_foul_efficiency[thruster_idx] = thruster_efficiency[thruster_idx]
 	thruster_fouled[thruster_idx] = 1
 	thruster_efficiency[thruster_idx] = 0.0
-	_push_event("⚠ PERVANE AĞA DOLANDI! M%d kilitlendi — Ağ Kesici [T/F] veya TMS Bakımı kullan!" % (thruster_idx + 1))
+	_push_event("⚠ PERVANE AĞA DOLANDI! M%d kilitlendi — Atölyede Ağ Kesici ekipmanını takın ve [F] ile kesin!" % (thruster_idx + 1))
 	return true
 
 
 func clear_net_fouling() -> int:
+	# Clears ONLY the net-fouling penalty — preserves physical impact efficiency loss & ESC burns!
 	var freed: int = 0
 	for i in range(thruster_fouled.size()):
 		if thruster_fouled[i] == 1:
 			thruster_fouled[i] = 0
-			thruster_efficiency[i] = 0.85 # Slightly scuffed until full TMS service, but running!
+			if i < esc_burned.size() and esc_burned[i] == 1:
+				thruster_efficiency[i] = 0.0
+			elif i < _pre_foul_efficiency.size():
+				thruster_efficiency[i] = _pre_foul_efficiency[i]
 			freed += 1
 	if freed > 0:
 		_push_event("✔ AĞ KESİLDİ: %d motor pervanesi kurtarıldı!" % freed)

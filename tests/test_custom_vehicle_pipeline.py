@@ -364,6 +364,71 @@ def run_all() -> int:
         check(res_lua["ok"] and len(res_lua["motor_matrix_nx6"]) == 4 and abs(res_lua["motor_matrix_nx6"][0][2] - 0.9) < 1e-4,
               "Lua custom_motors.lua parser extracts exact 4x6 motor factors")
 
+        # 8) ISO 10303-21 escape decoding unit check (AX-05)
+        dec_sample = step_to_glb._unquote("'aktar\\X2\\0131\\X0\\c\\X2\\0131\\X0\\ \nv1 G\\X\\F6vde \\X4\\0000015F\\X0\\'")
+        check(
+            dec_sample == "aktarıcı v1 Gövde ş" and "\\X" not in dec_sample and "\n" not in dec_sample,
+            f"ISO 10303-21 _unquote decodes Turkish \\X\\, \\X2\\, \\X4\\ and collapses whitespace ({dec_sample!r})",
+        )
+
+        # 9) Real Fusion 360 AX.step regression test (AX-03, AX-04, AX-05, AX-19)
+        ax_step_p = os.path.join(ROOT_DIR, "tools", "blender", "out", "AX.step")
+        if os.path.isfile(ax_step_p):
+            ax_glb_p = os.path.join(tmp, "AX.glb")
+            ax_backend = step_to_glb.convert_step_to_glb(ax_step_p, ax_glb_p)
+            with open(ax_glb_p, "rb") as f:
+                ax_bytes = f.read()
+            ax_jlen = struct.unpack_from("<I", ax_bytes, 12)[0]
+            ax_gltf = json.loads(ax_bytes[20 : 20 + ax_jlen])
+            ax_nodes = ax_gltf.get("nodes", [])
+            ax_meshes = ax_gltf.get("meshes", [])
+            ax_accessors = ax_gltf.get("accessors", [])
+
+            part_count = len(ax_meshes)
+            check(part_count <= 260, f"AX.step part_count <= 260 (got {part_count}, {ax_backend})")
+
+            # Global AABB across all POSITION accessors (converted mm -> m when max > 5.0)
+            gmin = [float("inf"), float("inf"), float("inf")]
+            gmax = [float("-inf"), float("-inf"), float("-inf")]
+            for msh in ax_meshes:
+                for prim in msh.get("primitives", []):
+                    pos_acc_idx = prim.get("attributes", {}).get("POSITION", -1)
+                    if 0 <= pos_acc_idx < len(ax_accessors):
+                        acc = ax_accessors[pos_acc_idx]
+                        mn, mx = acc.get("min"), acc.get("max")
+                        if mn and mx:
+                            for k in range(3):
+                                gmin[k] = min(gmin[k], float(mn[k]))
+                                gmax[k] = max(gmax[k], float(mx[k]))
+            raw_dims = [gmax[k] - gmin[k] for k in range(3)]
+            raw_max = max(raw_dims)
+            scale = 0.001 if raw_max > 5.0 else (0.01 if raw_max > 1.8 else 1.0)
+            dims_m = [d * scale for d in raw_dims]
+            max_dim_m = max(dims_m)
+            check(
+                0.30 < max_dim_m < 0.60,
+                f"AX.step scaled max_dim_m in (0.30, 0.60) m, no 11.49m ghosts (dims_m={[round(x, 4) for x in dims_m]})",
+            )
+
+            all_names = [str(n.get("name", "")) for n in ax_nodes] + [str(m.get("name", "")) for m in ax_meshes]
+            bad_names = [
+                nm for nm in all_names
+                if "\\X\\" in nm or "\\X2\\" in nm or "\\X4\\" in nm or "\r" in nm or "\n" in nm or "\t" in nm
+            ]
+            check(
+                len(bad_names) == 0,
+                f"AX.step has zero raw ISO escapes or control chars (bad={len(bad_names)})",
+            )
+
+            ax_node_names = [str(n.get("name", "")) for n in ax_nodes]
+            mitras_roots = [nm for nm in ax_node_names if nm in ("Mitras:1", "Mitras:2", "Mitras:3", "Mitras:4", "Mitras(Ayna):1", "Mitras(Ayna):2")]
+            check(
+                len(mitras_roots) == 6,
+                f"AX.step preserves all 6 distinct Mitras sub-assemblies (got {sorted(mitras_roots)})",
+            )
+        else:
+            print(f"[SKIP] AX.step not found at {ax_step_p}")
+
     print(f"\n=== RESULT: {PASS_CNT} passed, {FAIL_CNT} failed ===")
     return 0 if FAIL_CNT == 0 else 1
 

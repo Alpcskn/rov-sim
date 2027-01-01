@@ -427,7 +427,10 @@ static func build_modular_foam_and_ballast(
 			var fmat: Material = mat_eps if gr == "eps_30m" else (mat_epx if gr == "epoxy_100m" else mat_foam_base)
 			var f_mi := MeshInstance3D.new()
 			f_mi.name = "Foam_%s" % str(fb.get("id", "blk"))
-			f_mi.mesh = ProceduralMeshes.build_beveled_fairing(sx_f, sy_f, sz_f, minf(0.014, minf(sx_f, sy_f) * 0.24))
+			if not cfg.cad_file_path.is_empty():
+				f_mi.mesh = ProceduralMeshes.build_flat_bottom_foam_block(sx_f, sy_f, sz_f, minf(0.007, minf(sx_f, sy_f) * 0.22))
+			else:
+				f_mi.mesh = ProceduralMeshes.build_beveled_fairing(sx_f, sy_f, sz_f, minf(0.014, minf(sx_f, sy_f) * 0.24))
 			f_mi.position = Vector3(float(pos_a[0]), float(pos_a[1]), float(pos_a[2]))
 			f_mi.material_override = fmat
 			parent.add_child(f_mi)
@@ -435,6 +438,8 @@ static func build_modular_foam_and_ballast(
 
 	var mat_lead := PBRMaterials.get_brushed_metal(Color(0.24, 0.26, 0.30), 0.72, 0.42, 4.0)
 	for bw in cfg.ballast_weights:
+		if not bw.get("enabled", true):
+			continue
 		var pos_b: Array = bw.get("position", [0.0, -0.09, 0.0])
 		var m_kg: float = maxf(0.01, float(bw.get("mass_kg", 0.20)))
 		var dens: float = maxf(1000.0, float(bw.get("density_kg_m3", 11340.0)))
@@ -565,6 +570,16 @@ static func build_cad_modular_overlays(parent: Node3D, cfg: ROVConfig) -> Dictio
 
 
 static func _build_heavy_arm_5dof(parent: Node3D, pos: Vector3, mat_alu: Material, mat_dark: Material, mat_haz: Material, mat_led: Material) -> Dictionary:
+	# A CAD hull has no Blender slot. Mount the same joint hierarchy at its
+	# accessory origin, keeping the procedural mesh as a missing-asset fallback.
+	var rig := ROVAssetLoader._load_scene("res://assets/models/accessories/acc_heavy_arm_5dof.glb")
+	if rig != null:
+		rig.name = "ModularManipulator"
+		rig.position = pos
+		parent.add_child(rig)
+		return {"jaw_left": ROVAssetLoader.find_prefix(rig, "JawLeft"),
+			"jaw_right": ROVAssetLoader.find_prefix(rig, "JawRight"),
+			"grab_anchor": ROVAssetLoader.find_prefix(rig, "GrabAnchor")}
 	var arm_root := Node3D.new()
 	arm_root.name = "HeavyArm5DoF"
 	arm_root.position = pos

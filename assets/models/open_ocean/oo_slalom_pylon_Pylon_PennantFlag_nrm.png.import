@@ -1,0 +1,37 @@
+[remap]
+
+importer="texture"
+type="CompressedTexture2D"
+uid="uid://jagvejf4efgm"
+path="res://.godot/imported/oo_slalom_pylon_Pylon_PennantFlag_nrm.png-4dea65f72c0f39a2c6d67ae1cc172318.ctex"
+metadata={
+"vram_texture": false
+}
+generator_parameters={
+"md5": "89f1388ff3ec6d87aeeb0e1b95481323"
+}
+
+[deps]
+
+source_file="res://assets/models/open_ocean/oo_slalom_pylon_Pylon_PennantFlag_nrm.png"
+dest_files=["res://.godot/imported/oo_slalom_pylon_Pylon_PennantFlag_nrm.png-4dea65f72c0f39a2c6d67ae1cc172318.ctex"]
+
+[params]
+
+compress/mode=0
+compress/high_quality=false
+compress/lossy_quality=0.7
+compress/hdr_compression=1
+compress/normal_map=0
+compress/channel_pack=0
+mipmaps/generate=true
+mipmaps/limit=-1
+roughness/mode=0
+roughness/src_normal=""
+process/fix_alpha_border=true
+process/premult_alpha=false
+process/normal_map_invert_y=false
+process/hdr_as_srgb=false
+process/hdr_clamp_exposure=false
+process/size_limit=0
+detect_3d/compress_to=1

@@ -8,7 +8,7 @@ extends CanvasLayer
 ##   - Clickable Phosphor-Green Ping360 Polar Sonar (cycles 12m / 22m / 40m)
 ##   - Collapsible Right Engineering Drawer [Tab] with 3 Tabs:
 ##       1) Görev & Ortam (5 missions, live ballast, CoG trim, currents, wave height, turbidity)
-##       2) Motor & Arıza (PWM, Amps, ESC Temp °C, Fault Injection, Dyno Lab, CAD Workshop)
+##       2) Motor & Arıza (PWM, Amps, ESC Temp °C, Fault Injection, Dyno Lab)
 ##       3) Canlı PID Ayarı (Live Attitude/Yaw/Depth/PosHold PID tuning sliders!)
 
 signal workshop_requested()
@@ -24,11 +24,9 @@ signal mission_selected(mission_id: int)
 signal environment_selected(profile_id: int)
 signal flight_mode_selected(mode_id: int)
 signal variant_selected(variant_id: String)
-signal equipment_kit_selected(kit_id: String)
 signal custom_design_selected(design_path: String)
 signal pilot_gain_selected(gain_val: float)
 signal gripper_requested()
-signal tool_selected(tool_id: int)
 signal photo_requested()
 signal maintenance_requested()
 signal mavlink_toggled(enabled: bool, host: String, port: int)
@@ -55,6 +53,7 @@ var current_speed_mps: float = 0.0
 var current_dir_deg: float = 90.0
 var wave_height_m: float = 0.14
 var water_turbidity: float = 0.16
+const DiveStyle := preload("res://scripts/ui/dive_style.gd")
 const SITLRef := preload("res://scripts/network/sitl_json_bridge.gd")
 
 var env_profile: int = UnderwaterWorld.EnvironmentProfile.OPEN_SEA
@@ -68,6 +67,7 @@ var _ui_root: Control
 var _screen_fx_rect: ColorRect
 var _screen_fx_mat: ShaderMaterial
 var _cockpit: CockpitWidgets
+var control_bindings: Node
 
 var _pip_viewport: SubViewport
 var _pip_cam_proxy: Camera3D
@@ -78,6 +78,7 @@ var _pip_title_lbl: Label
 
 var _sonar_panel: PanelContainer
 var _sonar_draw: Control
+var _sonar_off_style := DiveStyle.panel(Color("1f1919f5"),10)
 var _sonar_bins: PackedFloat32Array = PackedFloat32Array()
 var _sonar_blips: Array[Vector2] = []
 var _sonar_sweep_t: float = 0.0
@@ -93,7 +94,14 @@ var _csv_status_lbl: Label
 var _variant_opt: OptionButton
 var _garage_paths: Dictionary = {}
 var _env_opt: OptionButton
-var _site_badge_lbl: Label = null
+var _vehicle_info: PanelContainer
+var _vehicle_name_lbl: Label
+var _site_badge_lbl: Label
+var _equipment_lbl: Label
+var _equipment_summary_key: Array = []
+var _mission_header: HBoxContainer
+var _env_label: Label
+var _btn_maint: Button
 var _drawer_env_opt: OptionButton
 var _btn_env_dock: Button = null
 var _btn_env_drawer: Button = null
@@ -103,9 +111,11 @@ var _reel_held: bool = false
 var _signal_lost_panel: PanelContainer = null
 var _signal_lost_title: Label = null
 var _signal_lost_desc: Label = null
+var _restart_button: Button
+var _tether_game_over := false
+var _usv_mode_active: bool = false
 var camera_above_water: bool = false
 var _bms_sonar_off: bool = false
-var _tool_opt: OptionButton
 var _mav_chk: CheckBox
 var _mav_addr_edit: LineEdit
 var _mav_status_lbl: Label
@@ -114,7 +124,6 @@ var _sitl_status_lbl: Label
 var _mode_opt: OptionButton
 var _mission_opt: OptionButton
 var _gain_btns: Array[Button] = []
-var _kit_btns: Dictionary = {}
 
 var _btn_arm: Button
 var _btn_drawer: Button
@@ -128,7 +137,6 @@ var _btn_lights: Button
 var _btn_lasers: Button
 var _btn_isp: Button
 var _btn_gripper: Button
-var _btn_tool_cycle: Button
 var _btn_photo: Button
 var _btn_osc: Button
 var _btn_glass: Button
@@ -145,6 +153,7 @@ var _current_dir_slider: HSlider
 var _wave_slider: HSlider
 var _turb_slider: HSlider
 var _pid_sliders: Dictionary = {}
+var _slider_labels: Dictionary = {}
 
 var _active_rov: ROVVehicle = null
 
@@ -161,8 +170,10 @@ func _process(delta: float) -> void:
 
 func set_dive_site(site_id: String, short_name: String) -> void:
 	if _site_badge_lbl != null:
-		_site_badge_lbl.text = "📍 %s" % short_name
+		_site_badge_lbl.text = short_name
 	if _mission_opt != null:
+		_mission_header.visible = site_id == "baslangic"
+		_mission_opt.visible = site_id == "baslangic"
 		for i in range(_mission_opt.item_count):
 			var mid: int = _mission_opt.get_item_id(i)
 			var allow: bool = (mid == MissionManager.MissionType.FREE_TEST) or (site_id == "baslangic")
@@ -172,32 +183,18 @@ func set_dive_site(site_id: String, short_name: String) -> void:
 
 
 func set_environment_locked(locked: bool) -> void:
-	var tip: String = "🔒 Dalış sırasında ortam kilitli ([Esc] → Dalışı Bitir)" if locked else ""
-	for w in [_env_opt, _drawer_env_opt, _btn_env_dock, _btn_env_drawer]:
-		if w != null:
-			w.disabled = locked
-			w.tooltip_text = tip
-	if _variant_opt != null:
-		_variant_opt.disabled = locked
-		_variant_opt.tooltip_text = "🔒 Dalış sırasında araç kilitli ([Esc] → Dalışı Bitir)" if locked else ""
-	if _btn_ws_drawer != null:
-		_btn_ws_drawer.disabled = locked
-		_btn_ws_drawer.tooltip_text = "🔒 Dalış sırasında Atölye kilitli ([Esc] → Dalışı Bitir)" if locked else ""
+	# Keep pre-dive selections intact. Hidden controls must not reserve a row.
+	for button in [_env_opt, _drawer_env_opt, _btn_env_dock, _btn_env_drawer, _variant_opt, _btn_ws_drawer]:
+		if button != null:
+			button.visible = not locked
+			button.disabled = locked
+	_env_label.visible = not locked
 
 
-func set_dock_zone_available(in_dock: bool) -> void:
-	var tip: String = "" if in_dock else "🔒 Sadece Ana Kalkış / İkmal Bölgesinde veya Atölyede değiştirilebilir"
-	if _btn_tool_cycle != null:
-		_btn_tool_cycle.disabled = not in_dock
-		_btn_tool_cycle.tooltip_text = tip
-	if _tool_opt != null:
-		_tool_opt.disabled = not in_dock
-		_tool_opt.tooltip_text = tip
-	for kk in _kit_btns.keys():
-		var kb: Button = _kit_btns[kk] as Button
-		if kb != null:
-			kb.disabled = not in_dock
-			kb.tooltip_text = tip
+func set_usv_mode_active(active: bool) -> void:
+	_usv_mode_active = active
+	if _vehicle_info != null:
+		_vehicle_info.visible = (not _usv_mode_active) and (view_mode != CameraViewMode.CLEAN_CINEMATIC)
 
 
 func is_text_input_focused() -> bool:
@@ -244,22 +241,22 @@ func sync_from_current_field(cf: OceanCurrentField) -> void:
 	current_dir_deg = cf.base_dir_deg
 	wave_height_m = cf.wave_height_m
 	water_turbidity = cf.turbidity
-	if _current_slider != null:
-		_current_slider.set_value_no_signal(clampf(current_speed_mps, _current_slider.min_value, _current_slider.max_value))
-	if _current_dir_slider != null:
-		_current_dir_slider.set_value_no_signal(fposmod(current_dir_deg, 360.0))
-	if _wave_slider != null:
-		_wave_slider.set_value_no_signal(clampf(wave_height_m, _wave_slider.min_value, _wave_slider.max_value))
-	if _turb_slider != null:
-		_turb_slider.set_value_no_signal(clampf(water_turbidity, _turb_slider.min_value, _turb_slider.max_value))
+	_set_slider_and_label(_current_slider, current_speed_mps)
+	_set_slider_and_label(_current_dir_slider, fposmod(current_dir_deg, 360.0))
+	_set_slider_and_label(_wave_slider, wave_height_m)
+	_set_slider_and_label(_turb_slider, water_turbidity)
 
 
-func sync_active_tool(tool_id: int) -> void:
-	if _tool_opt != null and _tool_opt.selected != tool_id:
-		_tool_opt.select(clampi(tool_id, 0, _tool_opt.item_count - 1))
-	if _btn_tool_cycle != null:
-		var s_idx: int = clampi(tool_id, 0, ROVToolManager.TOOL_SHORT.size() - 1)
-		_btn_tool_cycle.text = "🔧 %s (T)" % ROVToolManager.TOOL_SHORT[s_idx]
+func _set_slider_and_label(sl: HSlider, val: float, fmt: String = "%.2f") -> void:
+	if sl == null:
+		return
+	var clamped: float = clampf(val, sl.min_value, sl.max_value)
+	sl.set_value_no_signal(clamped)
+	var info: Dictionary = _slider_labels.get(sl, {}) as Dictionary
+	if not info.is_empty():
+		var lbl: Label = info.get("lbl") as Label
+		if lbl != null:
+			lbl.text = ("%s " + fmt) % [str(info.get("title", "")), clamped]
 
 
 func set_mavlink_ui_state(is_on: bool, addr_txt: String, mav: Node) -> void:
@@ -316,8 +313,32 @@ static func compute_backscatter_glare(eff_light: float, turbidity: float, silt_c
 	return clampf(pow(eff_light, 1.85) * (base_turb - 0.24) * 1.18, 0.0, 0.84)
 
 
+func show_tether_loss(kind: String, load_n: float, strength_n: float, depth_m: float, reset_key: String) -> void:
+	# This is a terminal loss. The next dive creates a fresh HUD.
+	_tether_game_over = true
+	_reel_held = false
+	release_ui_focus()
+	_ui_root.hide()
+	_screen_fx_rect.hide()
+	_pip_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	set_process(false)
+	# Cover the external camera, cockpit, sonar and any previously open overlays.
+	layer = 100
+	visible = true
+	_signal_lost_panel.add_theme_stylebox_override("panel", CockpitTheme.make_panel_style(Color("050e18"), Color("983c40"), 2, 0, 24))
+	_signal_lost_title.text = "KABLO KOPTU"
+	_signal_lost_title.add_theme_font_size_override("font_size", 44)
+	_signal_lost_title.add_theme_color_override("font_color", Color("ff7669"))
+	_signal_lost_desc.add_theme_font_size_override("font_size", 20)
+	_signal_lost_desc.add_theme_color_override("font_color", Color("c5ddeb"))
+	_signal_lost_desc.text = "Görüntü ve araç kontrolü kaybedildi. Dalış sona erdi.\n\n%s    /    %.1f m derinlik    /    Çekiş %d N    /    Sınır %d N" % [kind, depth_m, roundi(load_n), roundi(strength_n)]
+	_restart_button.text = "Yeniden Başla" + ("   [%s]" % reset_key if not reset_key.is_empty() else "")
+	_signal_lost_panel.show()
+	_restart_button.grab_focus()
+
+
 func set_active(active: bool) -> void:
-	visible = active
+	visible = active or _tether_game_over
 
 
 func toggle_drawer() -> void:
@@ -327,6 +348,8 @@ func toggle_drawer() -> void:
 func set_drawer_open(open_state: bool) -> void:
 	drawer_open = open_state
 	if _drawer_panel != null:
+		if open_state:
+			_drawer_panel.offset_top = _vehicle_info.get_rect().end.y + 8.0
 		_drawer_panel.visible = open_state
 	if _sonar_panel != null:
 		if open_state:
@@ -377,20 +400,9 @@ func sync_fpv_camera(source_cam: Camera3D, world_3d: World3D) -> void:
 	sync_pip_camera(source_cam, source_cam, world_3d)
 
 
-func sync_kit_selection(cfg: ROVConfig) -> void:
-	if cfg == null or _kit_btns.is_empty():
-		return
-	var active_kit: String = cfg.get_equipment_kit_id()
-	for kk in _kit_btns.keys():
-		var kb: Button = _kit_btns[kk] as Button
-		if kb != null:
-			CockpitTheme.style_action_button(kb, "slate" if str(kk) == active_kit else "dark")
-
-
 func sync_variant_selection(cfg: ROVConfig) -> void:
 	if _variant_opt == null or cfg == null:
 		return
-	sync_kit_selection(cfg)
 	refresh_garage_dropdown()
 	if not cfg.cad_file_path.is_empty():
 		for i in range(_variant_opt.item_count):
@@ -404,6 +416,8 @@ func sync_variant_selection(cfg: ROVConfig) -> void:
 		else:
 			_variant_opt.set_item_text(cad_idx, "CAD: %s" % cfg.design_name.left(14))
 		_variant_opt.select(cad_idx)
+	elif ROVConfig.EXPEDITION.has(cfg.variant_id):
+		_variant_opt.select(_variant_opt.get_item_index(10 + ROVConfig.EXPEDITION.keys().find(cfg.variant_id)))
 	elif cfg.variant_id == "bluerov2_heavy" or cfg.chassis_type == "heavy_work":
 		_variant_opt.select(1)
 	elif cfg.variant_id == "torpedo_hybrid" or cfg.chassis_type == "torpedo":
@@ -423,8 +437,6 @@ func refresh_garage_dropdown() -> void:
 		if _variant_opt.get_item_id(i) >= 100:
 			_variant_opt.remove_item(i)
 	_garage_paths.clear()
-	if not WorkshopController.SHOW_EXTERNAL_CAD_UI:
-		return
 	var designs: Array[Dictionary] = ROVConfig.discover_garage_designs()
 	for k in range(designs.size()):
 		var item_id: int = 100 + k
@@ -434,15 +446,12 @@ func refresh_garage_dropdown() -> void:
 
 func set_current_speed_mps(v: float) -> void:
 	current_speed_mps = clampf(v, 0.0, 2.2)
-	if _current_slider != null:
-		_current_slider.value = current_speed_mps
+	_set_slider_and_label(_current_slider, current_speed_mps)
 
 
 func reset_live_trim_sliders() -> void:
-	if _ballast_slider != null:
-		_ballast_slider.value = 0.0
-	if _trim_slider != null:
-		_trim_slider.value = 0.0
+	_set_slider_and_label(_ballast_slider, 0.0)
+	_set_slider_and_label(_trim_slider, 0.0)
 
 
 func rebuild_thruster_rows(rov: ROVVehicle) -> void:
@@ -463,7 +472,9 @@ func rebuild_thruster_rows(rov: ROVVehicle) -> void:
 		row.add_theme_constant_override("separation", 5)
 
 		var name_lbl := Label.new()
-		name_lbl.text = str(t.get("name", "M%d" % (i + 1))).left(11)
+		name_lbl.text = "M%d %s" % [int(t.get("motor_num", i + 1)), str(t.get("model", ""))]
+		name_lbl.tooltip_text = "%s · %.2f kgf" % [str(t.get("name", "")), float(t.get("max_thrust_fwd_kgf", 0.0))]
+		name_lbl.mouse_filter = Control.MOUSE_FILTER_PASS
 		name_lbl.custom_minimum_size = Vector2(82, 0)
 		name_lbl.add_theme_font_size_override("font_size", 10)
 		row.add_child(name_lbl)
@@ -487,11 +498,11 @@ func rebuild_thruster_rows(rov: ROVVehicle) -> void:
 		fail_btn.text = "Arıza"
 		fail_btn.button_pressed = bool(t.get("failed", false))
 		fail_btn.add_theme_font_size_override("font_size", 10)
-		CockpitTheme.style_action_button(fail_btn, "red" if fail_btn.button_pressed else "dark")
+		DiveStyle.action(fail_btn, "red" if fail_btn.button_pressed else "dark")
 		var idx_cap: int = i
 		fail_btn.toggled.connect(func(pressed: bool):
 			rov.set_thruster_failed(idx_cap, pressed)
-			CockpitTheme.style_action_button(fail_btn, "red" if pressed else "dark")
+			DiveStyle.action(fail_btn, "red" if pressed else "dark")
 		)
 		row.add_child(fail_btn)
 
@@ -505,11 +516,60 @@ func _sync_pid_sliders_from_config(cfg: ROVConfig) -> void:
 		if cfg.pid_gains.has(k):
 			var sl: HSlider = _pid_sliders[k] as HSlider
 			if sl != null:
-				sl.set_value_no_signal(float(cfg.pid_gains[k]))
+				_set_slider_and_label(sl, float(cfg.pid_gains[k]))
 
 
 func is_reel_held() -> bool:
 	return _reel_held
+
+
+func _key_label(action: String) -> String:
+	var code: int = control_bindings.get_key_for_action(action)
+	return OS.get_keycode_string(code) if code > 0 else "–"
+
+
+func _sync_arm(rov: ROVVehicle, world: UnderwaterWorld) -> void:
+	_cockpit.arm_controls = ""
+	_cockpit.arm_hint = ""
+	if not rov.has_articulated_arm() or control_bindings == null:
+		return
+	var mode := _key_label("arm_control")
+	var grip := _key_label("tool_use")
+	var arm := rov.manipulator
+	_cockpit.arm_hint = "%s   5 eksenli kol     ·     %s   Kıskaç" % [mode, grip]
+	if not arm.active:
+		return
+	var a := arm.angles
+	_cockpit.arm_controls = "%s  Sürüş     %s/%s  Taban     %s/%s  Omuz     %s/%s  Dirsek     %s/%s  Bilek     %s  Kıskaç     %s  Merkez" % [
+		mode, _key_label("move_sway_neg"), _key_label("move_sway_pos"), _key_label("move_heave_pos"),
+		_key_label("move_heave_neg"), _key_label("move_surge_pos"), _key_label("move_surge_neg"),
+		_key_label("move_yaw_neg"), _key_label("move_yaw_pos"), grip, _key_label("arm_center")]
+	var tip := rov._jaw_tip()
+	var loaded := is_instance_valid(rov.grabbed_item)
+	_cockpit.arm_tip = tip
+	_cockpit.arm_target = Vector3.INF
+	_cockpit.arm_blocked = arm.blocked
+	_cockpit.arm_ready = loaded or rov.find_grip_target(world) != null
+	var status := "Açık" if rov.gripper_open else "Kapalı"
+	if loaded:
+		status = "%s  Bırak   %.2f kg" % [grip, rov.carried_mass_kg]
+	elif world != null:
+		var nearest := 1.5
+		for sample in world.interactables:
+			if is_instance_valid(sample) and sample.has_method("grip_point") and not sample.get_meta("done",false):
+				var point: Vector3 = sample.grip_point()
+				if point.distance_to(tip) < nearest:
+					nearest = point.distance_to(tip)
+					_cockpit.arm_target = point
+		if _cockpit.arm_ready:
+			status = grip + ("  Kavra" if rov.gripper_open else "  Aç")
+		elif _cockpit.arm_target.is_finite():
+			status = "Sap  %.1f cm" % (nearest * 100)
+	if arm.blocked:
+		status = "Engel"
+	elif arm.centering:
+		status = "Merkezleniyor"
+	_cockpit.arm_status = "Taban  %d°     Omuz  %d°     Dirsek  %d°     Bilek  %d°      /      %s" % [roundi(a.x),roundi(a.y),roundi(a.z),roundi(a.w),status]
 
 
 func update_telemetry(
@@ -523,6 +583,8 @@ func update_telemetry(
 	ops_info: Dictionary = {}
 ) -> void:
 	_active_rov = rov
+	if _tether_game_over:
+		return
 	var depth_m: float = float(tel.get("depth_m", 0.0))
 	var pressure_bar: float = 1.0 + depth_m * 0.1008
 	var temp_c: float = world.sample_water_temp_c(rov.global_position) if world != null else lerpf(18.5, 8.2, clampf(depth_m / 32.0, 0.0, 1.0))
@@ -554,22 +616,45 @@ func update_telemetry(
 
 	var is_armed: bool = bool(tel.get("armed", true))
 	_btn_arm.text = "● ARMED (M)" if is_armed else "✖ DISARM (M)"
-	CockpitTheme.style_action_button(_btn_arm, "green" if is_armed else "red")
+	DiveStyle.action(_btn_arm, "green" if is_armed else "red")
 
-	_mode_opt.select(clampi(int(tel.get("mode", 2)), 0, _mode_opt.item_count - 1))
-	var has_lights: bool = bool(tel.get("has_lights", true))
-	var has_lasers: bool = bool(tel.get("has_lasers", true))
-	var has_gripper: bool = bool(tel.get("has_gripper", true))
-	_btn_lights.text = ("☀ LED %%%.0f (L)" % (rov.light_level * 100.0 if rov.lights_enabled else 0.0)) if has_lights else "☀ LED: YOK"
-	_btn_lasers.text = ("⊕ Lazer (K)" if rov.lasers_enabled else "⊕ Lazer: KAP (K)") if has_lasers else "⊕ Lazer: YOK"
-	if not has_gripper:
-		_btn_gripper.text = "🦾 Kıskaç: YOK"
-	elif rov.grabbed_item != null:
-		_btn_gripper.text = "🦾 Bırak (F)"
-	elif rov.gripper_open:
-		_btn_gripper.text = "🦾 Kıskaç (F)"
-	else:
-		_btn_gripper.text = "🦾 Kapalı (F)"
+	var cfg := rov.config
+	var ft_id := cfg.get_front_tool_id()
+	# A configured light without a physical mounting slot has a null light node.
+	var light_count := rov._spotlights.size() - rov._spotlights.count(null)
+	_sync_vehicle_info(cfg, light_count, ft_id)
+	_mode_opt.select(_mode_opt.get_item_index(int(tel.get("mode", FlightController.Mode.DEPTH_HOLD))))
+	var eff_light: float = clampf(float(tel.get("effective_light_level", rov.get_effective_light_level())), 0.0, 1.0)
+	var lights_on: bool = eff_light > 0.05
+	_btn_lights.visible = light_count > 0
+	_btn_lasers.visible = cfg.has_lasers()
+	_btn_gripper.visible = ft_id != "none"
+	_btn_lights.text = "☀ LED %%%.0f (L)" % (eff_light * 100.0)
+	_btn_lasers.text = "⊕ Lazer (K)" if rov.lasers_enabled else "⊕ Lazer kapalı (K)"
+	_btn_gripper.tooltip_text = ROVConfig.get_front_tool_display_name(ft_id)
+	var tool_name := ""
+	if ft_id != "none":
+		tool_name = ROVToolManager.TOOL_SHORT[ROVConfig.tool_key_to_enum(ft_id)]
+		var caption := tool_name
+		if ft_id == "newton" or ft_id == "heavy_arm_5dof":
+			if ft_id == "heavy_arm_5dof":
+				tool_name = "5 eksenli kol"
+			caption = "Bırak" if rov.grabbed_item != null else ("Kavra" if rov.gripper_open else "Çeneyi aç")
+		_btn_gripper.text = "%s (F)" % caption
+	var arm_active := rov.manipulator.active
+	_btn_view.visible = not arm_active
+	_btn_glass.visible = not arm_active and view_mode == CameraViewMode.COCKPIT_FPV_MAIN
+	_btn_osc.visible = not arm_active and view_mode != CameraViewMode.CLEAN_CINEMATIC
+	_cockpit.show_hud = arm_active or view_mode != CameraViewMode.CLEAN_CINEMATIC
+	_sonar_panel.visible = cfg.has_sonar and view_mode != CameraViewMode.CLEAN_CINEMATIC
+	if arm_active:
+		_pip_title_lbl.text = "ANA KAMERA"
+	elif view_mode == CameraViewMode.COCKPIT_FPV_MAIN:
+		_pip_title_lbl.text = "SABİT KAMERA (V)" if cfg.has_aux_camera() else "DIŞ KAMERA (V)"
+	elif view_mode == CameraViewMode.CHASE_WITH_PIP:
+		_pip_title_lbl.text = "ROV FPV (V)"
+	elif view_mode == CameraViewMode.AUX_FIXED_CAM:
+		_pip_title_lbl.text = "ANA KAMERA (V)"
 
 	var dyn_warn: String = ""
 	var cutout_i: int = int(tel.get("esc_cutout_idx", -1))
@@ -578,6 +663,7 @@ func update_telemetry(
 	var bat_dead: bool = bool(tel.get("battery_dead", false))
 	var imploded: bool = bool(tel.get("enclosure_imploded", false))
 	var press_warn: bool = bool(tel.get("pressure_warning", false))
+	var pressure_banner := false
 	var min_vent: float = float(tel.get("min_vent_factor", 1.0))
 	_bms_sonar_off = (bms_t >= 2 or bat_dead or imploded)
 
@@ -608,6 +694,7 @@ func update_telemetry(
 	elif cutout_i >= 0:
 		dyn_warn = "🔥 ESC #%d AŞIRI ISINMA (%.0f°C)" % [cutout_i + 1, float(tel.get("max_esc_temp_c", 102.0))]
 	elif press_warn:
+		pressure_banner = true
 		dyn_warn = "⚠ BASINÇ UYARISI — GÖVDE GICIRDIYOR!"
 	elif bms_t == 3:
 		dyn_warn = "⚡ BMS %d%%: ALETLER KİLİTLİ | LIMP-HOME %%40" % int(roundf(float(tel.get("battery_pct", 5.0))))
@@ -620,7 +707,7 @@ func update_telemetry(
 	elif min_vent < 0.45 and depth_m < 0.45 and rov.last_submergence > 0.05:
 		dyn_warn = "⚠ YÜZEY VENTİLASYONU (%%%d) — AĞIRLIK EKLEYİN" % int(roundf(min_vent * 100.0))
 	elif bool(tel.get("pitch_uncontrolled", false)):
-		dyn_warn = "⚠ 6-Motor Pitch Kontrolü Yok (%.1f°) — Arka Balast ile Dengeleyin" % float(tel.get("pitch_deg", 0.0))
+		dyn_warn = "⚠ %d motor · Pitch kontrolü yok (%.1f°) — Arka balast ile dengeleyin" % [cfg.thrusters.size(), float(tel.get("pitch_deg", 0.0))]
 	elif bool(tel.get("brownout_active", false)):
 		dyn_warn = "⚡ DÜŞÜK PİL / VOLTAJ ÇÖKMESİ (%.1fV)" % float(tel.get("voltage_v", 12.0))
 	elif bool(tel.get("hull_warning", false)):
@@ -637,18 +724,17 @@ func update_telemetry(
 	for gi in range(_gain_btns.size()):
 		if gi < gains.size():
 			var is_sel: bool = absf(rov.pilot_gain - gains[gi]) < 0.05
-			CockpitTheme.style_action_button(_gain_btns[gi], "slate" if is_sel else "dark")
+			DiveStyle.action(_gain_btns[gi], "slate" if is_sel else "dark")
 
-	var lights_on: bool = rov.lights_enabled and rov.light_level > 0.1
-	var eff_light: float = rov.light_level if rov.lights_enabled else 0.0
 	var active_env: int = world.env_profile if world != null else env_profile
 	var silt_v: float = float(tel.get("silt_cloud", 0.0))
 	var dome_scratch: float = float(tel.get("dome_scratch_level", 0.0))
 	var shutter_fl: float = float(ops_info.get("shutter_flash", 0.0))
+	var impact_fl: float = float(tel.get("impact_flash", 0.0))
 	last_backscatter_glare = 0.0 if camera_above_water else compute_backscatter_glare(eff_light, water_turbidity, silt_v, active_env)
 	var eff_vm: int = vision_mode if vision_mode > 0 else (1 if isp_enabled else 0)
 	if _screen_fx_rect != null:
-		_screen_fx_rect.visible = (view_mode == CameraViewMode.COCKPIT_FPV_MAIN) and (not camera_above_water)
+		_screen_fx_rect.visible = (view_mode == CameraViewMode.COCKPIT_FPV_MAIN or view_mode == CameraViewMode.AUX_FIXED_CAM) and (not camera_above_water)
 		if _screen_fx_mat != null:
 			_screen_fx_mat.set_shader_parameter("depth_m", 0.0 if camera_above_water else depth_m)
 			_screen_fx_mat.set_shader_parameter("turbidity", 0.0 if camera_above_water else water_turbidity)
@@ -660,22 +746,27 @@ func update_telemetry(
 			_screen_fx_mat.set_shader_parameter("backscatter_glare", last_backscatter_glare)
 			_screen_fx_mat.set_shader_parameter("dome_scratch_level", dome_scratch)
 			_screen_fx_mat.set_shader_parameter("shutter_flash", shutter_fl)
-			_screen_fx_mat.set_shader_parameter("impact_flash", float(tel.get("impact_flash", 0.0)))
+			_screen_fx_mat.set_shader_parameter("impact_flash", impact_fl)
 			_screen_fx_mat.set_shader_parameter("silt_cloud", silt_v)
 
 	if _pip_shader_mat != null:
 		var pip_is_fpv: bool = (view_mode == CameraViewMode.CHASE_WITH_PIP)
-		_pip_shader_mat.set_shader_parameter("depth_m", depth_m if pip_is_fpv else 0.5)
-		_pip_shader_mat.set_shader_parameter("turbidity", water_turbidity if pip_is_fpv else 0.05)
-		_pip_shader_mat.set_shader_parameter("isp_correction", isp_enabled and pip_is_fpv)
-		_pip_shader_mat.set_shader_parameter("vision_mode", eff_vm if pip_is_fpv else 0)
+		var pip_above: bool = bool(ops_info.get("pip_above_water", false))
+		_pip_shader_mat.set_shader_parameter("depth_m", 0.0 if pip_above else (depth_m if pip_is_fpv else 0.5))
+		_pip_shader_mat.set_shader_parameter("turbidity", 0.0 if pip_above else (water_turbidity if pip_is_fpv else 0.05))
+		_pip_shader_mat.set_shader_parameter("isp_correction", isp_enabled and pip_is_fpv and not pip_above)
+		_pip_shader_mat.set_shader_parameter("vision_mode", eff_vm if (pip_is_fpv and not pip_above) else 0)
 		_pip_shader_mat.set_shader_parameter("lights_on", lights_on)
 		_pip_shader_mat.set_shader_parameter("light_level", eff_light if pip_is_fpv else 1.0)
 		_pip_shader_mat.set_shader_parameter("env_profile", active_env)
-		_pip_shader_mat.set_shader_parameter("backscatter_glare", last_backscatter_glare if pip_is_fpv else 0.0)
+		_pip_shader_mat.set_shader_parameter("backscatter_glare", last_backscatter_glare if (pip_is_fpv and not pip_above) else 0.0)
 		_pip_shader_mat.set_shader_parameter("dome_scratch_level", dome_scratch if pip_is_fpv else 0.0)
+		_pip_shader_mat.set_shader_parameter("shutter_flash", shutter_fl if pip_is_fpv else 0.0)
+		_pip_shader_mat.set_shader_parameter("impact_flash", impact_fl if pip_is_fpv else 0.0)
+		_pip_shader_mat.set_shader_parameter("silt_cloud", silt_v if (pip_is_fpv and not pip_above) else 0.0)
 
 	if _cockpit != null:
+		_sync_arm(rov, world)
 		_cockpit.heading_deg = float(tel.get("heading_deg", 0.0))
 		_cockpit.pitch_deg = float(tel.get("pitch_deg", 0.0))
 		_cockpit.roll_deg = float(tel.get("roll_deg", 0.0))
@@ -684,18 +775,21 @@ func update_telemetry(
 		_cockpit.crush_depth_m = float(tel.get("crush_depth_m", 100.0))
 		_cockpit.altimeter_m = float(tel.get("altimeter_m", 5.0))
 		_cockpit.speed_mps = float(tel.get("speed_mps", 0.0))
+		_cockpit.quad_stern = rov.config.akin_quad
 		var vl: Variant = tel.get("velocity_local", Vector3.ZERO)
 		_cockpit.velocity_local = vl as Vector3 if vl is Vector3 else Vector3.ZERO
 		_cockpit.fpv_tilt_deg = float(tel.get("fpv_tilt_deg", -5.0))
 		_cockpit.flight_mode = int(tel.get("mode", 2))
 		_cockpit.vision_mode = eff_vm
 		_cockpit.isp_enabled = isp_enabled
+		_cockpit.has_lasers = cfg.has_lasers()
 		_cockpit.lasers_enabled = rov.lasers_enabled
 		_cockpit.laser_range_m = float(tel.get("laser_range_m", -1.0))
 		_cockpit.max_esc_temp_c = float(tel.get("max_esc_temp_c", 22.0))
 		_cockpit.thruster_load_pct = clampf(rov.max_thruster_load * 100.0, 0.0, 100.0)
 		_cockpit.current_a = float(tel.get("current_a", 0.0))
 		_cockpit.tether_visible = show_tether
+		_cockpit.tether_load_n = float(tether_info.get("load_n", 0.0))
 		_cockpit.tether_deployed_m = tether_len_m
 		_cockpit.tether_poly_len_m = float(tether_info.get("poly_length_m", tether_len_m))
 		_cockpit.tether_tension_ratio = float(tether_info.get("tension_ratio", 0.0))
@@ -714,20 +808,22 @@ func update_telemetry(
 		_cockpit.esc_burned_count = burned_cnt
 		_cockpit.damage_alert_text = str(tel.get("damage_event", ""))
 		var ops_hw: String = str(ops_info.get("hazard_warning", ""))
-		if ops_hw.is_empty() and not dyn_warn.is_empty() and not bool(tel.get("leak_detected", false)):
+		if ops_hw.is_empty() and not pressure_banner and not dyn_warn.is_empty() and not bool(tel.get("leak_detected", false)):
 			ops_hw = dyn_warn
 		_cockpit.hazard_warning_text = ops_hw
-		_cockpit.active_tool_name = str(ops_info.get("tool_short", "Kıskaç"))
+		_cockpit.active_tool_name = tool_name
 		_cockpit.tool_progress_01 = float(ops_info.get("tool_progress", 0.0))
 		_cockpit.tool_status_text = str(ops_info.get("tool_status", ""))
 		_cockpit.photo_feedback_text = str(ops_info.get("photo_feedback", ""))
 		_cockpit.photo_feedback_ok = bool(ops_info.get("photo_ok", false))
 		_cockpit.maintenance_available = bool(ops_info.get("maint_avail", false))
+		_btn_maint.visible = _cockpit.maintenance_available
 		_cockpit.maintenance_progress_01 = float(ops_info.get("maint_progress", 0.0))
 		_cockpit.current_speed_mps = current_speed_mps
 		_cockpit.current_dir_deg = current_dir_deg
 		_cockpit.thrusters_cfg = rov.config.thrusters
 		_cockpit.thruster_actual = rov.thruster_actual
+		_cockpit.thruster_forces_n = rov.thruster_forces_n
 		_cockpit.bathy_profile = rov.bathy_profile
 		_cockpit.telemetry_history = rov.telemetry_history
 
@@ -745,11 +841,11 @@ func update_telemetry(
 	_sonar_bins = rov.sonar_bins
 	_sonar_blips.clear()
 	if world != null:
-		var b_inv: Basis = rov.global_transform.basis.inverse()
+		var sonar_inverse := rov.sonar_contact_frame().affine_inverse()
 		for node in world.interactables:
 			if not is_instance_valid(node) or bool(node.get_meta("done", false)):
 				continue
-			var rel_local: Vector3 = b_inv * (node.global_position - rov.global_position)
+			var rel_local: Vector3 = sonar_inverse * node.global_position
 			var dist_xz: float = Vector2(rel_local.x, rel_local.z).length()
 			if dist_xz <= _sonar_range_m:
 				var ang: float = atan2(rel_local.x, -rel_local.z)
@@ -791,7 +887,6 @@ func set_camera_view_mode(m: int) -> void:
 		_btn_view.text = "📷 FPV Kokpit (V)"
 		_cockpit.show_hud = true
 		_cockpit.fpv_fighter_mode = true
-		_sonar_panel.visible = true
 		_dock_bar.visible = true
 	elif view_mode == CameraViewMode.CHASE_WITH_PIP:
 		_pip_container.visible = true
@@ -799,7 +894,6 @@ func set_camera_view_mode(m: int) -> void:
 		_btn_view.text = "📷 3. Şahıs (V)"
 		_cockpit.show_hud = true
 		_cockpit.fpv_fighter_mode = false
-		_sonar_panel.visible = true
 		_dock_bar.visible = true
 	elif view_mode == CameraViewMode.AUX_FIXED_CAM:
 		_pip_container.visible = true
@@ -807,7 +901,6 @@ func set_camera_view_mode(m: int) -> void:
 		_btn_view.text = "📷 2. Sabit Kam (V)"
 		_cockpit.show_hud = true
 		_cockpit.fpv_fighter_mode = false
-		_sonar_panel.visible = true
 		_dock_bar.visible = true
 	else:
 		_pip_container.visible = false
@@ -816,6 +909,9 @@ func set_camera_view_mode(m: int) -> void:
 		_cockpit.fpv_fighter_mode = false
 		_sonar_panel.visible = false
 		_dock_bar.visible = true
+	_sonar_panel.visible = view_mode != CameraViewMode.CLEAN_CINEMATIC and _active_rov != null and _active_rov.config != null and _active_rov.config.has_sonar
+	if _vehicle_info != null:
+		_vehicle_info.visible = (not _usv_mode_active) and (view_mode != CameraViewMode.CLEAN_CINEMATIC)
 	_cockpit.queue_redraw()
 
 
@@ -839,7 +935,7 @@ func _update_vision_btn_text() -> void:
 	var sty: String = "dark"
 	if vision_mode == 1 or vision_mode == 2: sty = "green"
 	elif vision_mode == 3: sty = "red"
-	CockpitTheme.style_action_button(_btn_isp, sty)
+	DiveStyle.action(_btn_isp, sty)
 
 
 func set_waypoints_enabled(enabled: bool) -> void:
@@ -858,6 +954,106 @@ func toggle_help_bar() -> void:
 	_dock_bar.visible = not _dock_bar.visible
 
 
+func _build_vehicle_info() -> void:
+	# The arm guide occupies the top centre, tutorials and plots use the left.
+	_vehicle_info = PanelContainer.new()
+	_vehicle_info.name = "VehicleInfo"
+	_vehicle_info.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_vehicle_info.offset_left = -368.0
+	_vehicle_info.offset_right = -16.0
+	_vehicle_info.offset_top = 60.0
+	_vehicle_info.offset_bottom = 60.0
+	_vehicle_info.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var plate := DiveStyle.panel(DiveStyle.PANEL,14,12,Color.TRANSPARENT,true)
+	_vehicle_info.add_theme_stylebox_override("panel", plate)
+	_ui_root.add_child(_vehicle_info)
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	grid.add_theme_constant_override("h_separation", 14)
+	grid.add_theme_constant_override("v_separation", 5)
+	_vehicle_info.add_child(grid)
+	_vehicle_name_lbl = _add_info_row(grid, "ARAÇ")
+	_vehicle_name_lbl.add_theme_font_size_override("font_size", 16)
+	_vehicle_name_lbl.add_theme_color_override("font_color", Color("9ce7ed"))
+	_site_badge_lbl = _add_info_row(grid, "BÖLGE")
+	_equipment_lbl = _add_info_row(grid, "EKİPMAN")
+	_equipment_lbl.clip_text = false
+	_equipment_lbl.custom_minimum_size.y = 20
+	_equipment_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_equipment_lbl.add_theme_color_override("font_color", Color("d4e4eb"))
+	_vehicle_info.minimum_size_changed.connect(func(): _vehicle_info.size.y = 0)
+	_vehicle_info.resized.connect(func():
+		if _drawer_panel != null:
+			_drawer_panel.offset_top = _vehicle_info.get_rect().end.y + 8.0
+	)
+
+
+func _add_info_row(grid: GridContainer, caption: String) -> Label:
+	var title := Label.new()
+	title.text = caption
+	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	title.add_theme_font_size_override("font_size", 12)
+	title.add_theme_color_override("font_color", Color("95b7c8"))
+	grid.add_child(title)
+	var value := Label.new()
+	value.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	value.add_theme_font_size_override("font_size", 14)
+	value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	value.clip_text = true
+	grid.add_child(value)
+	return value
+
+
+static func equipment_text(cfg: ROVConfig, light_count: int = -1) -> String:
+	if cfg == null:
+		return ""
+	if light_count < 0:
+		light_count = cfg.lights.size()
+	var tool_id := cfg.get_front_tool_id()
+	var extra_battery := bool(cfg.accessories.get("extra_battery", false))
+	var items := PackedStringArray()
+	if tool_id != "none":
+		items.append(ROVConfig.get_front_tool_display_name(tool_id).get_slice(" (", 0))
+	if cfg.has_aux_camera():
+		items.append("Sabit kamera")
+	if light_count > 0:
+		items.append("%d\u00A0LED" % light_count)
+	if cfg.has_lasers():
+		items.append("Lazer")
+	if cfg.has_sonar:
+		items.append("Sonar")
+	if cfg.has_dvl:
+		items.append("DVL")
+	if cfg.has_altimeter():
+		items.append("Altimetre")
+	if extra_battery:
+		items.append("Ek batarya")
+	return "  ·  ".join(items) if not items.is_empty() else "Ana kamera"
+
+
+func _sync_vehicle_info(cfg: ROVConfig, light_count: int, tool_id: String) -> void:
+	var extra_battery := bool(cfg.accessories.get("extra_battery", false))
+	var key := [cfg.design_name, tool_id, cfg.has_aux_camera(), light_count, cfg.has_lasers(),
+		cfg.has_sonar, cfg.has_dvl, cfg.has_altimeter(), extra_battery]
+	if _equipment_summary_key == key:
+		return
+	_equipment_summary_key = key
+	_vehicle_name_lbl.text = cfg.design_name.get_slice(" (", 0)
+	_equipment_lbl.text = equipment_text(cfg, light_count)
+	# Controller modes keep their original numeric IDs and keyboard bindings.
+	_mode_opt.clear()
+	var mode_names := ["MANUEL", "STABILIZE", "DEPTH HOLD", "POS HOLD (DVL)",
+		"ALT HOLD (DİP)", "SURFACE (YÜZEY)", "GUIDED (HEDEF)", "AUTO (GÖREV)"]
+	for mode in mode_names.size():
+		if mode == FlightController.Mode.POS_HOLD and not cfg.has_dvl:
+			continue
+		if mode == FlightController.Mode.ALTITUDE_HOLD and not cfg.has_altimeter():
+			continue
+		_mode_opt.add_item("%d: %s" % [mode + 1, mode_names[mode]], mode)
+
+
 func _build_hud() -> void:
 	# 1) Fullscreen Optical FX Layer
 	_screen_fx_rect = ColorRect.new()
@@ -872,7 +1068,7 @@ func _build_hud() -> void:
 	_ui_root = Control.new()
 	_ui_root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_ui_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_ui_root.theme = CockpitTheme.get_theme()
+	_ui_root.theme = DiveStyle.controls()
 	add_child(_ui_root)
 
 	# 2) Vector Glass-Cockpit Overlay (inside _ui_root so PRESET_FULL_RECT sizes to full viewport!)
@@ -897,7 +1093,7 @@ func _build_hud() -> void:
 	_pip_container.offset_top = -238.0
 	_pip_container.offset_right = 336.0
 	_pip_container.offset_bottom = -52.0
-	_pip_container.add_theme_stylebox_override("panel", CockpitTheme.make_panel_style(CockpitTheme.BG_OBSIDIAN, CockpitTheme.BORDER_SUBTLE, 2, 6, 3))
+	_pip_container.add_theme_stylebox_override("panel", DiveStyle.panel(DiveStyle.BAR,15,3,DiveStyle.EDGE,true))
 	_pip_container.gui_input.connect(func(ev: InputEvent):
 		if ev is InputEventMouseButton and (ev as InputEventMouseButton).pressed and (ev as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
 			set_camera_view_mode(view_mode + 1)
@@ -913,12 +1109,17 @@ func _build_hud() -> void:
 	_pip_shader_mat = ShaderMaterial.new()
 	_pip_shader_mat.shader = load("res://shaders/underwater_fpv.gdshader") as Shader
 	_pip_rect.material = _pip_shader_mat
+	_pip_rect.resized.connect(func(): _pip_shader_mat.set_shader_parameter("preview_size", _pip_rect.size))
 	_pip_container.add_child(_pip_rect)
 
 	_pip_title_lbl = Label.new()
 	_pip_title_lbl.text = "DIŞ KAMERA (Tıkla/V)"
 	_pip_title_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_pip_title_lbl.add_theme_font_size_override("font_size", 10)
+	_pip_title_lbl.add_theme_font_size_override("font_size", 11)
+	_pip_title_lbl.size_flags_vertical = Control.SIZE_SHRINK_END
+	_pip_title_lbl.add_theme_stylebox_override("normal", DiveStyle.panel(Color.TRANSPARENT,0,9))
+	_pip_title_lbl.add_theme_color_override("font_shadow_color", Color.BLACK)
+	_pip_title_lbl.add_theme_constant_override("shadow_outline_size", 2)
 	_pip_title_lbl.add_theme_color_override("font_color", CockpitTheme.TEXT_ON_DARK)
 	_pip_container.add_child(_pip_title_lbl)
 
@@ -929,7 +1130,7 @@ func _build_hud() -> void:
 	_sonar_panel.offset_top = -238.0
 	_sonar_panel.offset_right = -16.0
 	_sonar_panel.offset_bottom = -52.0
-	_sonar_panel.add_theme_stylebox_override("panel", CockpitTheme.make_panel_style(CockpitTheme.BG_OBSIDIAN, CockpitTheme.BORDER_SUBTLE, 1, 6, 3))
+	_sonar_panel.add_theme_stylebox_override("panel", DiveStyle.panel(DiveStyle.PANEL,15,6,Color.TRANSPARENT,true))
 	_sonar_panel.gui_input.connect(func(ev: InputEvent):
 		if ev is InputEventMouseButton and (ev as InputEventMouseButton).pressed and (ev as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
 			if _active_rov != null:
@@ -947,11 +1148,11 @@ func _build_hud() -> void:
 	# 5) Top Obsidian Cockpit Telemetry & Command Bar
 	_top_bar = PanelContainer.new()
 	_top_bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	_top_bar.offset_bottom = 48.0
-	var top_sb := CockpitTheme.make_panel_style(CockpitTheme.BG_OBSIDIAN, CockpitTheme.BORDER_SUBTLE, 0, 0, 4)
-	top_sb.border_width_bottom = 1
-	top_sb.border_color = CockpitTheme.BORDER_SUBTLE
-	_top_bar.add_theme_stylebox_override("panel", top_sb)
+	_top_bar.offset_left = 10.0
+	_top_bar.offset_right = -10.0
+	_top_bar.offset_top = 5.0
+	_top_bar.offset_bottom = 49.0
+	_top_bar.add_theme_stylebox_override("panel",DiveStyle.panel(DiveStyle.BAR,14,5,Color.TRANSPARENT,true))
 	_ui_root.add_child(_top_bar)
 
 	var top_h := HBoxContainer.new()
@@ -960,26 +1161,17 @@ func _build_hud() -> void:
 
 	_btn_menu = Button.new()
 	_btn_menu.text = "☰ MENÜ (Esc)"
-	CockpitTheme.style_action_button(_btn_menu, "red")
+	DiveStyle.action(_btn_menu, "red")
 	_btn_menu.pressed.connect(func(): menu_requested.emit())
 	top_h.add_child(_btn_menu)
 
 	_btn_arm = Button.new()
 	_btn_arm.text = "● ARMED (M)"
-	CockpitTheme.style_action_button(_btn_arm, "green")
+	DiveStyle.action(_btn_arm, "green")
 	_btn_arm.pressed.connect(func(): arm_toggled.emit())
 	top_h.add_child(_btn_arm)
 
 	_mode_opt = OptionButton.new()
-	_mode_opt.add_item("1: MANUEL", FlightController.Mode.MANUAL)
-	_mode_opt.add_item("2: STABILIZE", FlightController.Mode.STABILIZE)
-	_mode_opt.add_item("3: DEPTH HOLD", FlightController.Mode.DEPTH_HOLD)
-	_mode_opt.add_item("4: POS HOLD (DVL)", FlightController.Mode.POS_HOLD)
-	_mode_opt.add_item("5: ALT HOLD (DİP)", FlightController.Mode.ALTITUDE_HOLD)
-	_mode_opt.add_item("6: SURFACE (YÜZEY)", FlightController.Mode.SURFACE)
-	_mode_opt.add_item("7: GUIDED (HEDEF)", FlightController.Mode.GUIDED)
-	_mode_opt.add_item("8: AUTO (GÖREV)", FlightController.Mode.AUTO)
-	_mode_opt.select(2)
 	_mode_opt.item_selected.connect(func(idx: int): flight_mode_selected.emit(_mode_opt.get_item_id(idx)))
 	top_h.add_child(_mode_opt)
 
@@ -993,15 +1185,19 @@ func _build_hud() -> void:
 		_gain_btns.append(gb)
 
 	_variant_opt = OptionButton.new()
-	_variant_opt.add_item("KOBRA-6 (6x T200)", 0)
-	_variant_opt.add_item("ANAKONDA-8 (8x T200)", 1)
-	_variant_opt.add_item("ENGİN-X Torpido", 2)
-	_variant_opt.add_item("GOLYAT-8 (8x T500)", 3)
-	_variant_opt.add_item("MANTİS-4 Mikro", 4)
+	_variant_opt.add_item("KOBRA-6 (6× MITRAS)", 0)
+	_variant_opt.add_item("ANAKONDA-8 (8× MITRAS)", 1)
+	_variant_opt.add_item("ENGİN-X (6× MITRAS)", 2)
+	_variant_opt.add_item("GOLYAT-8 (8× UTRAS)", 3)
+	_variant_opt.add_item("MANTİS-4 (4× M100)", 4)
+	for id in ROVConfig.EXPEDITION:
+		_variant_opt.add_item(ROVConfig.EXPEDITION[id][1], 10 + ROVConfig.EXPEDITION.keys().find(id))
 	_variant_opt.item_selected.connect(func(idx: int):
 		var map_v := ["bluerov2_std", "bluerov2_heavy", "torpedo_hybrid", "goliath_catamaran", "micro_observer"]
 		var id_i: int = _variant_opt.get_item_id(idx)
-		if id_i >= 0 and id_i < map_v.size():
+		if id_i >= 10 and id_i < 10 + ROVConfig.EXPEDITION.size():
+			variant_selected.emit(ROVConfig.EXPEDITION.keys()[id_i-10])
+		elif id_i >= 0 and id_i < map_v.size():
 			variant_selected.emit(map_v[id_i])
 		elif _garage_paths.has(id_i):
 			custom_design_selected.emit(str(_garage_paths[id_i]))
@@ -1009,11 +1205,7 @@ func _build_hud() -> void:
 	refresh_garage_dropdown()
 	top_h.add_child(_variant_opt)
 
-	_site_badge_lbl = Label.new()
-	_site_badge_lbl.text = "📍 Başlangıç"
-	_site_badge_lbl.add_theme_font_size_override("font_size", 11)
-	_site_badge_lbl.add_theme_color_override("font_color", CockpitTheme.ACCENT_SLATE)
-	top_h.add_child(_site_badge_lbl)
+	_build_vehicle_info()
 
 	_env_opt = OptionButton.new()
 	_env_opt.add_item("🌊 Açık Deniz", UnderwaterWorld.EnvironmentProfile.OPEN_SEA)
@@ -1078,7 +1270,7 @@ func _build_hud() -> void:
 
 	_btn_drawer = Button.new()
 	_btn_drawer.text = "⚙ Mühendislik (Tab)"
-	CockpitTheme.style_action_button(_btn_drawer, "green")
+	DiveStyle.action(_btn_drawer, "green")
 	_btn_drawer.pressed.connect(toggle_drawer)
 	top_h.add_child(_btn_drawer)
 
@@ -1089,7 +1281,7 @@ func _build_hud() -> void:
 	_dock_bar.offset_bottom = -6.0
 	_dock_bar.offset_left = 10.0
 	_dock_bar.offset_right = -10.0
-	_dock_bar.add_theme_stylebox_override("panel", CockpitTheme.make_panel_style(CockpitTheme.BG_OBSIDIAN, CockpitTheme.BORDER_SUBTLE, 1, 7, 4))
+	_dock_bar.add_theme_stylebox_override("panel", DiveStyle.panel(DiveStyle.BAR,13,5,Color.TRANSPARENT,true))
 	_ui_root.add_child(_dock_bar)
 
 	var dock_h := HBoxContainer.new()
@@ -1128,14 +1320,6 @@ func _build_hud() -> void:
 	_btn_gripper.pressed.connect(func(): gripper_requested.emit())
 	dock_h.add_child(_btn_gripper)
 
-	_btn_tool_cycle = Button.new()
-	_btn_tool_cycle.text = "🔧 Kıskaç (T)"
-	_btn_tool_cycle.pressed.connect(func():
-		var next_id: int = (_tool_opt.selected + 1) % ROVToolManager.TOOL_NAMES.size() if _tool_opt != null else 0
-		tool_selected.emit(next_id)
-	)
-	dock_h.add_child(_btn_tool_cycle)
-
 	_btn_photo = Button.new()
 	_btn_photo.text = "📸 Foto (C)"
 	_btn_photo.pressed.connect(func(): photo_requested.emit())
@@ -1169,7 +1353,7 @@ func _build_hud() -> void:
 
 	var btn_dyno := Button.new()
 	btn_dyno.text = "🧪 Dyno"
-	CockpitTheme.style_action_button(btn_dyno, "green")
+	DiveStyle.action(btn_dyno, "green")
 	btn_dyno.pressed.connect(func(): dyno_requested.emit())
 	dock_h.add_child(btn_dyno)
 
@@ -1184,7 +1368,7 @@ func _build_hud() -> void:
 
 	var btn_rst := Button.new()
 	btn_rst.text = "↺ Sıfırla (R)"
-	CockpitTheme.style_action_button(btn_rst, "red")
+	DiveStyle.action(btn_rst, "red")
 	btn_rst.pressed.connect(func(): reset_rov_requested.emit())
 	dock_h.add_child(btn_rst)
 
@@ -1192,10 +1376,10 @@ func _build_hud() -> void:
 	_drawer_panel = PanelContainer.new()
 	_drawer_panel.set_anchors_preset(Control.PRESET_RIGHT_WIDE)
 	_drawer_panel.offset_left = -368.0
-	_drawer_panel.offset_top = 52.0
+	_drawer_panel.offset_top = _vehicle_info.get_rect().end.y + 8.0
 	_drawer_panel.offset_bottom = -52.0
 	_drawer_panel.visible = false
-	_drawer_panel.add_theme_stylebox_override("panel", CockpitTheme.make_panel_style(CockpitTheme.BG_OBSIDIAN, CockpitTheme.BORDER_SUBTLE, 1, 7, 6))
+	_drawer_panel.add_theme_stylebox_override("panel", DiveStyle.panel(DiveStyle.BAR,14,8,Color.TRANSPARENT,true))
 	_ui_root.add_child(_drawer_panel)
 
 	var tabs := TabContainer.new()
@@ -1211,7 +1395,7 @@ func _build_hud() -> void:
 	rv1.add_theme_constant_override("separation", 6)
 	t1_sc.add_child(rv1)
 
-	CockpitTheme.make_section_header(rv1, "GÖREV & SUALTI OPERASYON PARKURU", false)
+	_mission_header = CockpitTheme.make_section_header(rv1, "GÖREV", false)
 	_mission_opt = OptionButton.new()
 	_mission_opt.add_item("Serbest Sürüş (Tüm Hedefler Açık)", MissionManager.MissionType.FREE_TEST)
 	_mission_opt.add_item("Görev 1: Slalom Kapı Parkuru", MissionManager.MissionType.SLALOM_RINGS)
@@ -1224,21 +1408,10 @@ func _build_hud() -> void:
 	_mission_opt.item_selected.connect(func(idx: int): mission_selected.emit(_mission_opt.get_item_id(idx)))
 	rv1.add_child(_mission_opt)
 
-	var tool_lbl := Label.new()
-	tool_lbl.text = "Modüler Ön Görev Aleti ([T] Döngü / [F] Kullan):"
-	tool_lbl.add_theme_font_size_override("font_size", 11)
-	rv1.add_child(tool_lbl)
-
-	_tool_opt = OptionButton.new()
-	for ti in range(ROVToolManager.TOOL_NAMES.size()):
-		_tool_opt.add_item(ROVToolManager.TOOL_NAMES[ti], ti)
-	_tool_opt.item_selected.connect(func(idx: int): tool_selected.emit(_tool_opt.get_item_id(idx)))
-	rv1.add_child(_tool_opt)
-
-	var env_lbl := Label.new()
-	env_lbl.text = "Sualtı Ortam Profili (Işık & Görüş):"
-	env_lbl.add_theme_font_size_override("font_size", 11)
-	rv1.add_child(env_lbl)
+	_env_label = Label.new()
+	_env_label.text = "Sualtı Ortam Profili (Işık & Görüş):"
+	_env_label.add_theme_font_size_override("font_size", 11)
+	rv1.add_child(_env_label)
 
 	_drawer_env_opt = OptionButton.new()
 	_drawer_env_opt.add_item("Açık Deniz (Jerlov IB — Kostik)", UnderwaterWorld.EnvironmentProfile.OPEN_SEA)
@@ -1258,29 +1431,10 @@ func _build_hud() -> void:
 
 	var btn_env_panel := Button.new()
 	btn_env_panel.text = "🌊 Ortamlar & Deniz Durumu Paneli (F8)"
-	CockpitTheme.style_action_button(btn_env_panel, "green")
+	DiveStyle.action(btn_env_panel, "green")
 	btn_env_panel.pressed.connect(func(): environments_requested.emit())
 	rv1.add_child(btn_env_panel)
 	_btn_env_drawer = btn_env_panel
-
-	var kit_lbl := Label.new()
-	kit_lbl.text = "Hızlı Görev Donanım Kiti (Sensör / Kıskaç / Lazer):"
-	kit_lbl.add_theme_font_size_override("font_size", 11)
-	rv1.add_child(kit_lbl)
-
-	var kit_row := HBoxContainer.new()
-	kit_row.add_theme_constant_override("separation", 4)
-	for kd in [["bare_2led", "Çıplak 2xLED"], ["inspection_kit", "Denetim"], ["full_offshore_kit", "Tam Offshore"]]:
-		var kb := Button.new()
-		kb.text = str(kd[1])
-		kb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		kb.add_theme_font_size_override("font_size", 10)
-		var kid_s: String = str(kd[0])
-		CockpitTheme.style_action_button(kb, "slate" if kid_s == "bare_2led" else "dark")
-		kb.pressed.connect(func(): equipment_kit_selected.emit(kid_s))
-		kit_row.add_child(kb)
-		_kit_btns[kid_s] = kb
-	rv1.add_child(kit_row)
 
 	var bal_row := HBoxContainer.new()
 	bal_row.add_theme_constant_override("separation", 4)
@@ -1288,13 +1442,13 @@ func _build_hud() -> void:
 	btn_ab_dr.text = "⚖ Oto Dengele"
 	btn_ab_dr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn_ab_dr.add_theme_font_size_override("font_size", 10)
-	CockpitTheme.style_action_button(btn_ab_dr, "green")
+	DiveStyle.action(btn_ab_dr, "green")
 	btn_ab_dr.pressed.connect(func(): auto_balance_requested.emit())
 	bal_row.add_child(btn_ab_dr)
 	var btn_tut_dr := Button.new()
 	btn_tut_dr.text = "📖 Denge Rehberi"
 	btn_tut_dr.add_theme_font_size_override("font_size", 10)
-	CockpitTheme.style_action_button(btn_tut_dr, "dark")
+	DiveStyle.action(btn_tut_dr, "dark")
 	btn_tut_dr.pressed.connect(func(): balance_tutorial_requested.emit())
 	bal_row.add_child(btn_tut_dr)
 	rv1.add_child(bal_row)
@@ -1322,7 +1476,7 @@ func _build_hud() -> void:
 
 	var btn_csv := Button.new()
 	btn_csv.text = "💾 Telemetri Günlüğünü Dışa Aktar (.CSV)"
-	CockpitTheme.style_action_button(btn_csv, "green")
+	DiveStyle.action(btn_csv, "green")
 	btn_csv.pressed.connect(func(): csv_export_requested.emit())
 	rv1.add_child(btn_csv)
 
@@ -1371,9 +1525,9 @@ func _build_hud() -> void:
 	_csv_status_lbl.add_theme_color_override("font_color", CockpitTheme.GREEN_BRIGHT)
 	rv1.add_child(_csv_status_lbl)
 
-	# TAB 2: Motor & Arıza + CAD/Dyno
+	# TAB 2: Motor & Arıza
 	var t2_sc := ScrollContainer.new()
-	t2_sc.name = "Motor & CAD"
+	t2_sc.name = "Motor ve arıza"
 	tabs.add_child(t2_sc)
 	var rv2 := VBoxContainer.new()
 	rv2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1385,21 +1539,21 @@ func _build_hud() -> void:
 	_thruster_bars_box.add_theme_constant_override("separation", 4)
 	rv2.add_child(_thruster_bars_box)
 
-	var btn_maint := Button.new()
-	btn_maint.text = "🔧 TMS BAKIM & ONARIM + BATARYA ŞARJ (H)"
-	CockpitTheme.style_action_button(btn_maint, "green")
-	btn_maint.pressed.connect(func(): maintenance_requested.emit())
-	rv2.add_child(btn_maint)
+	_btn_maint = Button.new()
+	_btn_maint.text = "🔧 TMS BAKIM & ONARIM + BATARYA ŞARJ (H)"
+	DiveStyle.action(_btn_maint, "green")
+	_btn_maint.pressed.connect(func(): maintenance_requested.emit())
+	rv2.add_child(_btn_maint)
 
 	var btn_dyno2 := Button.new()
 	btn_dyno2.text = "🧪 SANAL TEST HAVUZU & DYNO BENCH"
-	CockpitTheme.style_action_button(btn_dyno2, "green")
+	DiveStyle.action(btn_dyno2, "green")
 	btn_dyno2.pressed.connect(func(): dyno_requested.emit())
 	rv2.add_child(btn_dyno2)
 
 	var btn_ws := Button.new()
 	btn_ws.text = "⚖ ARAÇ DENGE & DONANIM ATÖLYESİ (F10)"
-	CockpitTheme.style_action_button(btn_ws, "charcoal")
+	DiveStyle.action(btn_ws, "charcoal")
 	btn_ws.pressed.connect(func(): workshop_requested.emit())
 	rv2.add_child(btn_ws)
 	_btn_ws_drawer = btn_ws
@@ -1434,12 +1588,14 @@ func _build_hud() -> void:
 		)
 		_pid_sliders[key_s] = sl_p
 
-	# 8) Full-Screen Signal Lost / 0V Dead Battery / Implosion Overlay
+	# Shared signal-loss panel stays interactive when the rest of the HUD is hidden.
 	_signal_lost_panel = PanelContainer.new()
 	_signal_lost_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_signal_lost_panel.visible = false
 	_signal_lost_panel.add_theme_stylebox_override("panel", CockpitTheme.make_panel_style(Color(0.05, 0.05, 0.06, 0.96), CockpitTheme.RED_BRIGHT, 2, 0, 24))
-	_ui_root.add_child(_signal_lost_panel)
+	_signal_lost_panel.theme = _ui_root.theme
+	add_child(_signal_lost_panel)
+	_signal_lost_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 	var sl_center := CenterContainer.new()
 	_signal_lost_panel.add_child(sl_center)
@@ -1466,24 +1622,27 @@ func _build_hud() -> void:
 	sl_btns.add_theme_constant_override("separation", 14)
 	sl_vb.add_child(sl_btns)
 
-	var btn_rescue := Button.new()
-	btn_rescue.text = "↺ Kurtarma / Yeniden Başlat"
-	btn_rescue.custom_minimum_size = Vector2(220, 42)
-	CockpitTheme.style_action_button(btn_rescue, "green")
-	btn_rescue.pressed.connect(func(): reset_rov_requested.emit())
-	sl_btns.add_child(btn_rescue)
+	_restart_button = Button.new()
+	_restart_button.text = "Yeniden Başla"
+	_restart_button.custom_minimum_size = Vector2(238, 54)
+	_restart_button.add_theme_font_size_override("font_size", 18)
+	DiveStyle.action(_restart_button, "green")
+	_restart_button.pressed.connect(func(): reset_rov_requested.emit())
+	sl_btns.add_child(_restart_button)
 
 	var btn_sl_ws := Button.new()
-	btn_sl_ws.text = "🔧 Atölyeye Dön (Tamir)"
+	btn_sl_ws.text = "Atölyeye Dön"
+	btn_sl_ws.add_theme_font_size_override("font_size", 18)
 	btn_sl_ws.custom_minimum_size = Vector2(210, 42)
-	CockpitTheme.style_action_button(btn_sl_ws, "slate")
+	DiveStyle.action(btn_sl_ws, "slate")
 	btn_sl_ws.pressed.connect(func(): return_to_workshop_requested.emit())
 	sl_btns.add_child(btn_sl_ws)
 
 	var btn_sl_menu := Button.new()
-	btn_sl_menu.text = "☰ Ana Menüye Dön"
+	btn_sl_menu.text = "Ana Menüye Dön"
+	btn_sl_menu.add_theme_font_size_override("font_size", 18)
 	btn_sl_menu.custom_minimum_size = Vector2(200, 42)
-	CockpitTheme.style_action_button(btn_sl_menu, "red")
+	DiveStyle.action(btn_sl_menu, "red")
 	btn_sl_menu.pressed.connect(func(): menu_requested.emit())
 	sl_btns.add_child(btn_sl_menu)
 
@@ -1498,16 +1657,10 @@ func _draw_ping360_sonar() -> void:
 	var sz: Vector2 = _sonar_draw.size
 	var fnt: Font = ThemeDB.fallback_font
 	if _bms_sonar_off:
-		_sonar_draw.draw_rect(Rect2(Vector2.ZERO, sz), Color(0.08, 0.06, 0.06, 0.96), true)
+		_sonar_draw.draw_style_box(_sonar_off_style,Rect2(Vector2.ZERO,sz))
 		_sonar_draw.draw_string(fnt, Vector2(10, 22), "PING360 SONAR", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, CockpitTheme.TEXT_SECONDARY)
 		_sonar_draw.draw_string(fnt, Vector2(10, sz.y * 0.5), "BMS KAPATTI", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, CockpitTheme.RED_BRIGHT)
 		_sonar_draw.draw_string(fnt, Vector2(10, sz.y * 0.5 + 18), "Düşük pil yük kesmesi (<%15)", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, CockpitTheme.TEXT_MUTED)
-		return
-	if _active_rov != null and _active_rov.config != null and not _active_rov.config.has_sonar:
-		_sonar_draw.draw_rect(Rect2(Vector2.ZERO, sz), CockpitTheme.BG_PLOT, true)
-		_sonar_draw.draw_string(fnt, Vector2(10, 22), "PING360 SONAR", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, CockpitTheme.TEXT_SECONDARY)
-		_sonar_draw.draw_string(fnt, Vector2(10, sz.y * 0.5), "TAKILI DEĞİL", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, CockpitTheme.RED_BRIGHT)
-		_sonar_draw.draw_string(fnt, Vector2(10, sz.y * 0.5 + 18), "Atölye > Denge sekmesinden takın", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, CockpitTheme.TEXT_MUTED)
 		return
 	var origin := Vector2(sz.x * 0.5, sz.y - 18.0)
 	var radius_px: float = minf(sz.x * 0.50, sz.y - 36.0)
@@ -1576,6 +1729,7 @@ func _add_slider(parent: Control, title_txt: String, min_v: float, max_v: float,
 	sl.max_value = max_v
 	sl.step = step_v
 	sl.value = init_v
+	_slider_labels[sl] = {"lbl": lbl, "title": title_txt}
 	sl.value_changed.connect(func(v: float):
 		lbl.text = "%s %.2f" % [title_txt, v]
 		cb.call(v)

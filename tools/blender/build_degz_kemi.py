@@ -217,6 +217,16 @@ def _add_kemi_materials(mats, livery="black"):
         "LED_RecoveryGreen", (0.02, 0.92, 0.30),
         roughness=0.10, emission=(0.04, 1.0, 0.34), emission_strength=6.5, bevel_r=0.0,
     )
+    mats["lock_strap"] = rc.make_pbr(
+        "LockStrap_HiVis", (0.94, 0.72, 0.04),
+        roughness=0.52, coat=0.08,
+        noise_scale=1100.0, bump_strength=0.028, bevel_r=0.0005,
+    )
+    mats["piezo_ceramic"] = rc.make_pbr(
+        "PiezoCeramic_Copper", (0.76, 0.42, 0.16),
+        metallic=0.82, roughness=0.22, coat=0.28, coat_rough=0.10,
+        bevel_r=0.0002, ao_strength=0.25,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -346,6 +356,118 @@ def _build_latches_and_hardware(mats, col, root, flat_pad=True):
     # Bow towing eye under forefoot tip & transom lanyard padeye above jet/blanking plate
     _add_padeye("Padeye_BowTow", (0.0, 0.062, -0.526), (0.0, -0.45, -0.89), mats, col, root)
     _add_padeye("Padeye_Transom", (0.0, 0.036, 0.551), (0.0, 0.0, 1.0), mats, col, root)
+
+
+# ---------------------------------------------------------------------------
+# Hull-Mounted Modular Underwater Sensors (DVL-A50 & Multibeam/Ping360 Sonar)
+# ---------------------------------------------------------------------------
+def _build_hull_sensors(mats, col, root):
+    """Flush keel-mounted DVL-A50 4-beam Janus puck & streamlined hydrodynamic sonar pod."""
+    # 1) Sensor_DVL_Pod: Flush 4-beam DVL-A50 transducer puck (Ø64 x 18 mm) at keel z = -0.140
+    dvl_piv = rc.add_empty("Sensor_DVL_Pod", (0.0, -0.095, -0.140), (0.0, 0.0, 0.0),
+                           0.032, col, parent=root, display_type='PLAIN_AXES')
+    dvl_parts = [
+        # Upper beveled fairing skirt extending up into deep-V hull bottom (zero floating gap!)
+        rc.create_lathe("DVL_FairingSkirt", [
+            (0.0, 0.022), (0.0330, 0.022), (0.0345, 0.010),
+            (0.0385, -0.001), (0.0380, -0.003), (0.0320, -0.003), (0.0, -0.003),
+        ], (0.0, 0.0, 0.0), (0, 1, 0), 40, mats["kemi_acetal"], col, closed_profile=False),
+        # Stainless mounting flange ring flush at keel apex (y_world ~ -0.098)
+        rc.create_lathe("DVL_MountFlange", [
+            (0.0310, -0.0020), (0.0380, -0.0020), (0.0380, -0.0050),
+            (0.0368, -0.0058), (0.0310, -0.0058),
+        ], (0.0, 0.0, 0.0), (0, 1, 0), 40, mats["steel"], col, closed_profile=True),
+        # Main Ø64 x 18 mm dark anodized DVL puck body (y_local = +0.002..-0.016)
+        rc.create_lathe("DVL_Body", [
+            (0.0, 0.002), (0.0320, 0.002), (0.0320, -0.0138),
+            (0.0298, -0.0160), (0.0245, -0.0160), (0.0238, -0.0152), (0.0, -0.0152),
+        ], (0.0, 0.0, 0.0), (0, 1, 0), 44, mats["alu_dark"], col, closed_profile=False),
+        # Central stainless temperature/pressure calibration port
+        rc.create_cyl("DVL_CenterPort", 0.0044, 0.0026, (0.0, -0.0158, 0.0), (0, 1, 0),
+                      mats["steel"], col, 18, bevel=0.0005),
+    ]
+    for bi in range(4):
+        a = math.radians(45.0 + bi * 90.0)
+        dvl_parts.append(rc.add_bolt(
+            f"Bolt_DVL_{bi}", (0.0348 * math.cos(a), -0.0058, 0.0348 * math.sin(a)),
+            (0, -1, 0), 0.0024, mats["steel"], col,
+        ))
+    # 4 Janus acoustic transducer faces angled 22.5 deg outward from straight down (-Y)
+    tilt = math.radians(22.5)
+    st, ct = math.sin(tilt), math.cos(tilt)
+    for ti in range(4):
+        a = math.radians(45.0 + ti * 90.0)
+        ca, sa = math.cos(a), math.sin(a)
+        ax = (st * ca, -ct, st * sa)
+        bx, by, bz = 0.0178 * ca, -0.0145, 0.0178 * sa
+        dvl_parts.extend([
+            rc.create_cyl(
+                f"DVL_Bezel_{ti}", 0.0082, 0.0046,
+                (bx + ax[0] * 0.0008, by + ax[1] * 0.0008, bz + ax[2] * 0.0008),
+                ax, mats["alu_silver"], col, 24, bevel=0.0006,
+            ),
+            rc.create_cyl(
+                f"DVL_GoldRing_{ti}", 0.0073, 0.0014,
+                (bx + ax[0] * 0.0028, by + ax[1] * 0.0028, bz + ax[2] * 0.0028),
+                ax, mats["gold"], col, 24, bevel=0.0003,
+            ),
+            rc.create_cyl(
+                f"DVL_Piezo_{ti}", 0.0065, 0.0016,
+                (bx + ax[0] * 0.0033, by + ax[1] * 0.0033, bz + ax[2] * 0.0033),
+                ax, mats["piezo_ceramic"], col, 24, bevel=0.0003,
+            ),
+        ])
+    for o in dvl_parts:
+        o.parent = dvl_piv
+
+    # 2) Sensor_Sonar_Pod: Streamlined 48 x 24 x 106 mm teardrop fairing at keel z = -0.265
+    son_piv = rc.add_empty("Sensor_Sonar_Pod", (0.0, -0.090, -0.265), (0.0, 0.0, 0.0),
+                           0.032, col, parent=root, display_type='PLAIN_AXES')
+    # Hydrodynamic teardrop loft (top y_local=+0.014 embeds cleanly inside curved V-hull, belly at -0.024)
+    # (z_local, half_w, y_bot, y_top)
+    son_stations = [
+        (-0.0530, 0.0040, -0.0120, 0.0130),
+        (-0.0480, 0.0135, -0.0185, 0.0140),
+        (-0.0400, 0.0205, -0.0225, 0.0145),
+        (-0.0280, 0.0238, -0.0240, 0.0145),
+        (-0.0140, 0.0240, -0.0240, 0.0145),
+        ( 0.0040, 0.0230, -0.0240, 0.0145),
+        ( 0.0220, 0.0205, -0.0240, 0.0145),
+        ( 0.0360, 0.0160, -0.0225, 0.0145),
+        ( 0.0460, 0.0102, -0.0185, 0.0140),
+        ( 0.0530, 0.0036, -0.0125, 0.0130),
+    ]
+    son_rings = []
+    for (zl, hw, yb, yt_s) in son_stations:
+        ym = yb + 0.0055
+        yw = yb + 0.0140
+        son_rings.append([
+            ( 0.0,      yb,   zl),
+            ( hw * 0.72, yb,  zl),
+            ( hw,        ym,  zl),
+            ( hw * 0.96, yw,  zl),
+            ( hw * 0.78, yt_s, zl),
+            ( 0.0,       yt_s, zl),
+            (-hw * 0.78, yt_s, zl),
+            (-hw * 0.96, yw,  zl),
+            (-hw,        ym,  zl),
+            (-hw * 0.72, yb,  zl),
+        ])
+    son_parts = [
+        rc.create_loft_solid("Sonar_Fairing", son_rings, mats["kemi_acetal"], col, angle_deg=36.0),
+        # Recessed underside acoustic window bezel & flush Gold_Contact transducer strip
+        rc.create_box("Sonar_WindowBezel", (0.023, 0.0026, 0.070), (0.0, -0.0234, -0.002),
+                      mats["alu_dark"], col, bevel=0.0006),
+        rc.create_box("Sonar_AcousticWindow", (0.017, 0.0020, 0.062), (0.0, -0.0243, -0.002),
+                      mats["gold"], col, bevel=0.0004),
+        # Forward & aft stainless mounting studs with silver washers
+        rc.add_bolt("Sonar_Stud_Fwd", (0.0, -0.0218, -0.041), (0, -1, 0), 0.0028,
+                    mats["steel"], col, washer_mat=mats["alu_silver"]),
+        rc.add_bolt("Sonar_Stud_Aft", (0.0, -0.0218,  0.039), (0, -1, 0), 0.0028,
+                    mats["steel"], col, washer_mat=mats["alu_silver"]),
+    ]
+    for o in son_parts:
+        o.parent = son_piv
 
 
 # ---------------------------------------------------------------------------
@@ -514,6 +636,60 @@ def _build_arch_and_optics(mats, col, root, include_bow_cam=True):
     bpy.context.view_layer.update()
     tilt_piv = rc.add_empty("CamTurret_Tilt", (0.0, yt - 0.092, zc), (0.0, 0.0, 0.0), 0.020, col, parent=pan_piv, display_type='PLAIN_AXES')
     rc.build_camera_gimbal("Turret_Cam", (0.0, yt - 0.092, zc), mats, col, tilt_piv, tilt_deg=-3.0, scale=0.80)
+
+    # Aft-Facing Stern Winch Deck Camera Pod (mounted cleanly on aft underside of Arch_TopBar, -28 deg pitch!)
+    wpiv = rc.add_empty("WinchCam_Pod", (0.0, yt - 0.016, 0.495), (0.0, 0.0, 0.0),
+                        0.018, col, parent=root, display_type='PLAIN_AXES')
+    wc_bracket = [
+        # Transverse CNC bridge beam cleanly aft of Turret_UpperCap (z_local = -0.016)
+        rc.create_box("WinchCam_Bridge", (0.084, 0.0048, 0.010), (0.0, 0.0136, -0.016), mats["alu_silver"], col, bevel=0.0010),
+        # Routed rubber cable from camera rear up into Arch_TopBar underside
+        rc.create_cable("WinchCam_Cable", [
+            (0.0, 0.005, -0.010),
+            (0.014, 0.008, -0.018),
+            (0.036, 0.011, -0.028),
+            (0.056, 0.014, -0.044),
+        ], 0.0018, mats["rubber"], col, bevel_res=4, res_u=10),
+    ]
+    for side, tag in [(-1.0, "L"), (1.0, "R")]:
+        # Twin forward mounting pads bolted under Arch_TopBar flanking Turret_UpperCap (|x|=0.038 > 0.032)
+        wc_bracket.extend([
+            rc.create_box(f"WinchCam_MountEar_{tag}", (0.014, 0.0040, 0.024),
+                          (side * 0.038, 0.0136, -0.037), mats["alu_dark"], col, bevel=0.0009),
+            rc.create_box(f"WinchCam_Cantilever_{tag}", (0.0055, 0.0046, 0.022),
+                          (side * 0.038, 0.0136, -0.024), mats["alu_dark"], col, bevel=0.0008),
+            rc.add_bolt(f"Bolt_WC_MntBot_{tag}", (side * 0.038, 0.0116, -0.039), (0, -1, 0), 0.0022, mats["steel"], col),
+            rc.add_bolt(f"Bolt_WC_MntTop_{tag}", (side * 0.038, 0.0195, -0.039), (0, 1, 0), 0.0022, mats["steel"], col),
+            # Twin side yoke arms extending aft from bridge to pivot bosses (open center above tilted body!)
+            rc.create_box(f"WinchCam_YokeTop_{tag}", (0.0042, 0.0046, 0.020),
+                          (side * 0.0155, 0.0136, -0.006), mats["alu_silver"], col, bevel=0.0008),
+            rc.create_box(f"WinchCam_YokeArm_{tag}", (0.0042, 0.0180, 0.009),
+                          (side * 0.0155, 0.0058, 0.0), mats["alu_silver"], col, bevel=0.0008),
+            rc.add_bolt(f"Bolt_WC_Piv_{tag}", (side * 0.0176, 0.0, 0.0), (side, 0, 0), 0.0020, mats["steel"], col),
+        ])
+    for o in wc_bracket:
+        o.parent = wpiv
+
+    # Tilted waterproof camera head pointing aft (+Z world) and -28 deg downward (Godot -Z forward = aft+down)
+    # Note: mathutils Euler 'YXZ' applies Y first then X, so (+28, 180, 0) pitches aft-facing -Z DOWN by 28 deg!
+    whead = rc.add_empty("WinchCam_Head", (0.0, 0.0, 0.0), (28.0, 180.0, 0.0),
+                         0.014, col, parent=None, display_type='PLAIN_AXES')
+    whead.parent = wpiv
+    for o in [
+        rc.create_box("WinchCam_Body", (0.026, 0.020, 0.022), (0.0, 0.0, 0.0), mats["alu_dark"], col, bevel=0.0025),
+        rc.create_box("WinchCam_RearCap", (0.021, 0.015, 0.0028), (0.0, 0.0, 0.0114), mats["alu_silver"], col, bevel=0.0007),
+        rc.create_cyl("WinchCam_Barrel", 0.0078, 0.0075, (0.0, 0.0, -0.0135), (0, 0, 1), mats["alu_silver"], col, 26, bevel=0.0008),
+        rc.create_cyl("WinchCam_Ring", 0.0082, 0.0018, (0.0, 0.0, -0.0170), (0, 0, 1), mats["alu_red"], col, 26, bevel=0.0004),
+        rc.create_cyl("WinchCam_Glass", 0.0064, 0.0018, (0.0, 0.0, -0.0176), (0, 0, 1), mats["lens"], col, 26, bevel=0.0004),
+        rc.create_box("WinchCam_Visor", (0.028, 0.0022, 0.011), (0.0, 0.0102, -0.0095), mats["kemi_hull"], col, bevel=0.0005),
+        rc.create_box("WinchCam_LED", (0.0026, 0.0016, 0.0014), (-0.0090, 0.0065, -0.0112), mats["led_green"], col, bevel=0.0003),
+    ]:
+        o.parent = whead
+
+    # Child Empty at lens front oriented with Godot -Z forward pointing aft (+Z) and -28 deg downward
+    w_anchor = rc.add_empty("WinchCam_Anchor", (0.0, -0.0094, 0.0177), (28.0, 180.0, 0.0),
+                            0.018, col, parent=None, display_type='ARROWS')
+    w_anchor.parent = wpiv
 
     # Compact Optional Modular Fixed Bow Camera (AuxBowCam_Module — toggleable in Godot!)
     rc.create_box("BowCam_MountPad", (0.024, 0.003, 0.018), (0.0, 0.130, -0.494),
@@ -709,71 +885,208 @@ def _build_usbl_pole(pos_top_g, y_bot, mats, col, root):
     rc.create_cyl("USBL_Dome", 0.012, 0.008, (px, y_bot - 0.028, pz), (0, 1, 0), mats["rubber"], col, 20, bevel=0.003, parent=root)
 
 
+def _add_tie_down_ring(name, pos_g, side, mats, col, parent):
+    """Stainless steel tie-down D-ring & backing plate mounted on outer face of a cradle rail."""
+    px, py, pz = pos_g
+    rc.create_box(f"{name}_Plate", (0.004, 0.015, 0.024), (px, py, pz),
+                  mats["steel"], col, bevel=0.0008, parent=parent)
+    for oz in (-0.0075, 0.0075):
+        rc.add_bolt(f"{name}_Bolt_{oz:+.3f}", (px + side * 0.002, py, pz + oz),
+                    (side, 0, 0), 0.0018, mats["steel"], col, parent=parent)
+    rc.create_cable(f"{name}_Loop", [
+        (px + side * 0.002, py - 0.001, pz - 0.0065),
+        (px + side * 0.011, py + 0.004, pz - 0.0055),
+        (px + side * 0.011, py + 0.004, pz + 0.0055),
+        (px + side * 0.002, py - 0.001, pz + 0.0065),
+    ], 0.0018, mats["steel"], col, parent=parent, bevel_res=4, res_u=10)
+
+
+def _create_flat_webbing_strap(name, pts_xy, z_pos, width_z, thick, mat, col, parent):
+    """Lofted flat chamfered tactical webbing strap arching cleanly across an ROV bay."""
+    n = len(pts_xy)
+    hw = width_z * 0.5
+    ht = thick * 0.5
+    ch = min(ht * 0.45, hw * 0.15)
+    rings = []
+    for i in range(n):
+        p0 = Vector(pts_xy[max(0, i - 1)])
+        p1 = Vector(pts_xy[min(n - 1, i + 1)])
+        t = (p1 - p0).normalized()
+        # Outward normal in XY plane (pointing away from bay center / upward at crest)
+        nx, ny = -t.y, t.x
+        cx, cy = pts_xy[i]
+        rings.append([
+            (cx + nx * (ht - ch), cy + ny * (ht - ch), z_pos - hw),
+            (cx + nx * ht,        cy + ny * ht,        z_pos - hw + ch),
+            (cx + nx * ht,        cy + ny * ht,        z_pos + hw - ch),
+            (cx + nx * (ht - ch), cy + ny * (ht - ch), z_pos + hw),
+            (cx - nx * (ht - ch), cy - ny * (ht - ch), z_pos + hw),
+            (cx - nx * ht,        cy - ny * ht,        z_pos + hw - ch),
+            (cx - nx * ht,        cy - ny * ht,        z_pos - hw + ch),
+            (cx - nx * (ht - ch), cy - ny * (ht - ch), z_pos - hw),
+        ])
+    return rc.create_loft_solid(name, rings, mat, col, parent=parent, angle_deg=38.0)
+
+
+def _build_cradle_lock_straps(prefix, x_tie, y_tie, x_vchock, y_vchock, x_shoulder, y_crest, z_list, mats, col, parent):
+    """Toggleable Cradle_LockStraps Empty containing twin hi-vis ratcheting webbing straps,
+    machined cam buckles, and anodized hook clasps anchored to port/starboard tie-down D-rings."""
+    straps_grp = rc.add_empty("Cradle_LockStraps", (0, 0, 0), (0, 0, 0),
+                              0.036, col, parent=parent, display_type='PLAIN_AXES')
+    for idx, zp in enumerate(z_list):
+        # Smooth arch profile from port hook up over V-chock lip, rounding over ROV shoulder & crest
+        ctrl = [
+            (-x_tie,          y_tie + 0.008),
+            (-x_vchock,       y_vchock),
+            (-x_shoulder,     y_crest - 0.022),
+            (-x_shoulder * 0.72, y_crest - 0.003),
+            ( 0.0,            y_crest),
+            ( x_shoulder * 0.72, y_crest - 0.003),
+            ( x_shoulder,     y_crest - 0.022),
+            ( x_vchock,       y_vchock),
+            ( x_tie,          y_tie + 0.008),
+        ]
+        # Subdivide smoothly with Catmull-Rom for clean curved webbing silhouette
+        pts_xy = []
+        for s_i in range(len(ctrl) - 1):
+            p0 = ctrl[max(0, s_i - 1)]
+            p1 = ctrl[s_i]
+            p2 = ctrl[s_i + 1]
+            p3 = ctrl[min(len(ctrl) - 1, s_i + 2)]
+            steps = 4
+            for k in range(steps):
+                t = k / float(steps)
+                pts_xy.append((_catmull(p0[0], p1[0], p2[0], p3[0], t),
+                               _catmull(p0[1], p1[1], p2[1], p3[1], t)))
+        pts_xy.append(ctrl[-1])
+
+        _create_flat_webbing_strap(
+            f"{prefix}_Webbing_{idx}", pts_xy, zp, 0.022, 0.0040,
+            mats["lock_strap"], col, straps_grp,
+        )
+
+        # Twin anodized silver spring hook clasps & stitched collar sleeves at port/stbd D-rings
+        for side, tag in [(-1.0, "L"), (1.0, "R")]:
+            hx = side * x_tie
+            rc.create_box(f"{prefix}_HookBody_{idx}_{tag}", (0.008, 0.015, 0.018),
+                          (hx, y_tie + 0.004, zp), mats["alu_silver"], col, bevel=0.0016, parent=straps_grp)
+            rc.create_box(f"{prefix}_HookCollar_{idx}_{tag}", (0.007, 0.012, 0.024),
+                          (hx + side * 0.001, y_tie + 0.016, zp), mats["rubber"], col, bevel=0.0014, parent=straps_grp)
+            rc.create_cyl(f"{prefix}_HookPin_{idx}_{tag}", 0.0022, 0.018,
+                          (hx - side * 0.002, y_tie - 0.002, zp), (0, 0, 1), mats["steel"], col, 12, parent=straps_grp)
+
+        # Machined cam-ratchet tension buckle seated cleanly on starboard-upper crown (clear of center hoist tether!)
+        bx = x_shoulder * 0.56
+        by = y_crest - 0.0015
+        rc.create_box(f"{prefix}_BuckleFrame_{idx}", (0.036, 0.010, 0.028),
+                      (bx, by + 0.002, zp), mats["alu_dark"], col, rot_deg_g=(0, 0, -4.0), bevel=0.0018, parent=straps_grp)
+        rc.create_box(f"{prefix}_BuckleLever_{idx}", (0.028, 0.006, 0.022),
+                      (bx + 0.004, by + 0.008, zp), mats["alu_silver"], col, rot_deg_g=(0, 0, -8.0), bevel=0.0014, parent=straps_grp)
+        rc.create_box(f"{prefix}_BuckleTab_{idx}", (0.008, 0.007, 0.018),
+                      (bx - 0.014, by + 0.007, zp), mats["alu_red"], col, rot_deg_g=(0, 0, -4.0), bevel=0.0012, parent=straps_grp)
+        for ox in (-0.011, 0.011):
+            rc.create_cyl(f"{prefix}_BucklePin_{idx}_{ox:+.3f}", 0.0022, 0.030,
+                          (bx + ox, by + 0.003, zp), (0, 0, 1), mats["steel"], col, 12, parent=straps_grp)
+    return straps_grp
+
+
 # ---------------------------------------------------------------------------
-# Variant 3: Faz 5 Micro-ROV Tender Kit (<= 8 kg, MANTIS-4, no outriggers)
+# Variant 3 / Toggleable ROV Carrying Bay Kit (utras, jet & tender — fits KOBRA-6!)
 # ---------------------------------------------------------------------------
 def _build_tender_kit(mats, col, root):
     grp = rc.add_empty("Carrier_LARS_Cradle", (0, 0, 0), (0, 0, 0), 0.04, col, parent=root, display_type='PLAIN_AXES')
 
     # Compact stern winch shelf clamped directly to the transom gunwale (clear of Hatch_Aft & swept-back arch!)
-    rc.create_box("Winch_Bridge", (0.352, 0.012, 0.068), (0.0, 0.140, 0.562), mats["kemi_arch"], col, bevel=0.002, parent=grp)
+    rc.create_box("Winch_Bridge", (0.394, 0.012, 0.068), (0.0, 0.144, 0.562), mats["kemi_arch"], col, bevel=0.002, parent=grp)
     for side in (-1.0, 1.0):
-        rc.create_box(f"Winch_BridgeFoot_{side:+.0f}", (0.022, 0.048, 0.032), (side * 0.168, 0.118, 0.546), mats["alu_dark"], col, bevel=0.002, parent=grp)
-    _build_winch_unit("MicroWinch", (0.0, 0.180, 0.565), 0.032, 0.112, mats, col, grp)
+        rc.create_box(f"Winch_BridgeFoot_{side:+.0f}", (0.022, 0.048, 0.032), (side * 0.184, 0.120, 0.546), mats["alu_dark"], col, bevel=0.002, parent=grp)
+    _build_winch_unit("MicroWinch", (0.0, 0.194, 0.565), 0.032, 0.112, mats, col, grp)
 
-    # Pivoting LARS A-frame hinged at transom sweeping aft cleanly parallel behind the swept-back arch!
+    # Widened Pivoting LARS A-frame hinged at outer gunwale (clears KOBRA-6 & Cradle_LockStraps cleanly!)
     af_piv = rc.add_empty("Carrier_AFrame_Pivot", (0.0, 0.148, 0.585), (0, 0, 0), 0.036, col, parent=grp, display_type='ARROWS')
     for side in (-1.0, 1.0):
-        rc.create_box(f"AF_Hinge_{side:+.0f}", (0.018, 0.034, 0.026), (side * 0.168, 0.146, 0.582), mats["alu_dark"], col, bevel=0.002, parent=grp)
-        p0 = Vector((side * 0.166, 0.0, 0.0))
-        p1 = Vector((side * 0.128, 0.215, 0.255))
+        rc.create_box(f"AF_Hinge_{side:+.0f}", (0.018, 0.034, 0.026), (side * 0.188, 0.148, 0.582), mats["alu_dark"], col, bevel=0.002, parent=grp)
+        p0 = Vector((side * 0.188, 0.0, 0.0))
+        p1 = Vector((side * 0.172, 0.285, 0.320))
         dv = p1 - p0
-        arm = rc.create_cyl(f"AF_Leg_{side:+.0f}", 0.0085, dv.length, tuple(0.5 * (p0 + p1)), tuple(dv.normalized()), mats["kemi_arch"], col, 18)
+        arm = rc.create_cyl(f"AF_Leg_{side:+.0f}", 0.0088, dv.length, tuple(0.5 * (p0 + p1)), tuple(dv.normalized()), mats["kemi_arch"], col, 18)
         arm.parent = af_piv
         # Compact angled actuator strut from transom vertical stanchion post to mid A-frame leg
-        rc.create_box(f"AF_Post_{side:+.0f}", (0.016, 0.095, 0.020), (side * 0.168, 0.192, 0.540), mats["alu_dark"], col, bevel=0.002, parent=grp)
-        pa = Vector((side * 0.168, 0.232, 0.540))
-        pb = Vector((side * 0.166, 0.148, 0.585)) + dv * 0.52
+        rc.create_box(f"AF_Post_{side:+.0f}", (0.016, 0.105, 0.020), (side * 0.188, 0.200, 0.540), mats["alu_dark"], col, bevel=0.002, parent=grp)
+        pa = Vector((side * 0.188, 0.244, 0.540))
+        pb = Vector((side * 0.188, 0.148, 0.585)) + dv * 0.52
         da = pb - pa
         rc.create_cyl(f"AF_ActCyl_{side:+.0f}", 0.0072, da.length * 0.54, tuple(pa + da * 0.27), tuple(da.normalized()), mats["alu_dark"], col, 14, parent=grp)
         rc.create_cyl(f"AF_ActRod_{side:+.0f}", 0.0038, da.length * 0.50, tuple(pa + da * 0.75), tuple(da.normalized()), mats["steel"], col, 12, parent=grp)
 
     for o in [
-        rc.create_cyl("AF_TopBar", 0.0095, 0.272, (0.0, 0.215, 0.255), (1, 0, 0), mats["kemi_arch"], col, 20),
-        rc.create_cyl("AF_Sheave", 0.020, 0.010, (0.0, 0.193, 0.260), (1, 0, 0), mats["steel"], col, 24, bevel=0.002),
-        rc.create_box("AF_SheaveBrk", (0.018, 0.028, 0.020), (0.0, 0.203, 0.258), mats["alu_dark"], col, bevel=0.0015),
-        rc.add_empty("Carrier_Tether_WinchPoint", (0.0, 0.177, 0.278), (0, 0, 0), 0.024, col),
+        rc.create_cyl("AF_TopBar", 0.0098, 0.362, (0.0, 0.285, 0.320), (1, 0, 0), mats["kemi_arch"], col, 20),
+        rc.create_cyl("AF_Sheave", 0.020, 0.010, (0.0, 0.263, 0.325), (1, 0, 0), mats["steel"], col, 24, bevel=0.002),
+        rc.create_box("AF_SheaveBrk", (0.018, 0.028, 0.020), (0.0, 0.273, 0.323), mats["alu_dark"], col, bevel=0.0015),
+        rc.add_empty("Carrier_Tether_WinchPoint", (0.0, 0.247, 0.343), (0, 0, 0), 0.024, col),
     ]:
         o.parent = af_piv
 
-    pw0 = Vector((0.0, 0.211, 0.565))
-    pw1 = Vector((0.0, 0.148 + 0.211, 0.585 + 0.260))
-    pw2 = Vector((0.0, 0.148 + 0.193, 0.585 + 0.279))
-    pw3 = Vector((0.0, 0.106, 0.855))
+    pw0 = Vector((0.0, 0.225, 0.565))
+    pw1 = Vector((0.0, 0.148 + 0.281, 0.585 + 0.325))
+    pw2 = Vector((0.0, 0.148 + 0.263, 0.585 + 0.344))
+    pw3 = Vector((0.0, 0.112, 0.929))
     for si, (a, b) in enumerate([(pw0, pw1), (pw1, pw2), (pw2, pw3)]):
         ds = b - a
         rc.create_cyl(f"Tether_Seg_{si}", 0.0028, ds.length, tuple(0.5 * (a + b)), tuple(ds.normalized()), mats["tether_line"], col, 12, bevel=0.0, parent=grp)
-    rc.create_cyl("Tether_HookBody", 0.0075, 0.018, (0.0, 0.114, 0.855), (0, 1, 0), mats["steel"], col, 16, bevel=0.002, parent=grp)
-    rc.create_cyl("Tether_HookShackle", 0.0085, 0.005, (0.0, 0.100, 0.855), (1, 0, 0), mats["alu_red"], col, 16, bevel=0.0012, parent=grp)
+    rc.create_cyl("Tether_HookBody", 0.0075, 0.018, (0.0, 0.120, 0.929), (0, 1, 0), mats["steel"], col, 16, bevel=0.002, parent=grp)
+    rc.create_cyl("Tether_HookShackle", 0.0085, 0.005, (0.0, 0.106, 0.929), (1, 0, 0), mats["alu_red"], col, 16, bevel=0.0012, parent=grp)
 
-    for side in (-1.0, 1.0):
-        rc.create_box(f"Cradle_Mount_{side:+.0f}", (0.024, 0.040, 0.012), (side * 0.138, 0.082, 0.556), mats["alu_dark"], col, bevel=0.002, parent=grp)
-        rc.create_box(f"Cradle_Rail_{side:+.0f}", (0.015, 0.017, 0.340), (side * 0.138, 0.092, 0.726), mats["kemi_arch"], col, bevel=0.0024, parent=grp)
-        kb0 = Vector((side * 0.138, 0.036, 0.558))
-        kb1 = Vector((side * 0.138, 0.086, 0.660))
+    # Widened & sculpted ROV Capture Cradle (inner rail clearance >= 0.336 m Blender -> fits KOBRA-6!)
+    # 100% clear above JetNozzle_Steer / Jet_ReverseBucket (y=-0.026) and Utras transom drop arms!
+    for side, tag in [(-1.0, "L"), (1.0, "R")]:
+        rc.create_box(f"Cradle_Mount_{side:+.0f}", (0.022, 0.044, 0.014), (side * 0.178, 0.084, 0.556), mats["alu_dark"], col, bevel=0.002, parent=grp)
+        rc.create_box(f"Cradle_Rail_{side:+.0f}", (0.016, 0.018, 0.440), (side * 0.178, 0.095, 0.775), mats["kemi_arch"], col, bevel=0.0024, parent=grp)
+        rc.create_box(f"Cradle_BraceFoot_{side:+.0f}", (0.018, 0.024, 0.012), (side * 0.178, 0.036, 0.552), mats["alu_dark"], col, bevel=0.0018, parent=grp)
+        kb0 = Vector((side * 0.178, 0.036, 0.551))
+        kb1 = Vector((side * 0.178, 0.088, 0.675))
         dk = kb1 - kb0
-        rc.create_cyl(f"Cradle_Brace_{side:+.0f}", 0.0052, dk.length, tuple(0.5 * (kb0 + kb1)), tuple(dk.normalized()), mats["alu_silver"], col, 14, parent=grp)
-        rc.create_box(f"Cradle_Pad_{side:+.0f}", (0.022, 0.011, 0.220), (side * 0.128, 0.103, 0.768), mats["rubber"], col, bevel=0.003, parent=grp)
-        rc.create_box(f"Cradle_Flare_{side:+.0f}", (0.010, 0.022, 0.056), (side * 0.156, 0.096, 0.912),
+        rc.create_cyl(f"Cradle_Brace_{side:+.0f}", 0.0054, dk.length, tuple(0.5 * (kb0 + kb1)), tuple(dk.normalized()), mats["alu_silver"], col, 14, parent=grp)
+        # Inboard skid support ledge + thick rubber skid pad (top at y = 0.108)
+        rc.create_box(f"Cradle_Shelf_{side:+.0f}", (0.028, 0.008, 0.316), (side * 0.160, 0.094, 0.805), mats["alu_dark"], col, bevel=0.0016, parent=grp)
+        rc.create_box(f"Cradle_Pad_{side:+.0f}", (0.030, 0.010, 0.310), (side * 0.160, 0.103, 0.805), mats["rubber"], col, bevel=0.0028, parent=grp)
+        # Sculpted angled rubberized V-chock bumper rail + stainless outer backing rib
+        rc.create_box(f"Cradle_VChock_{side:+.0f}", (0.016, 0.044, 0.300), (side * 0.184, 0.124, 0.805),
+                      mats["rubber"], col, rot_deg_g=(0.0, 0.0, -side * 16.0), bevel=0.0030, parent=grp)
+        rc.create_box(f"Cradle_VChockRib_{side:+.0f}", (0.004, 0.038, 0.292), (side * 0.193, 0.122, 0.805),
+                      mats["kemi_arch"], col, rot_deg_g=(0.0, 0.0, -side * 16.0), bevel=0.0010, parent=grp)
+        # Red anodized locking jaw
+        rc.create_box(f"Cradle_LockJaw_{side:+.0f}", (0.014, 0.018, 0.038), (side * 0.150, 0.114, 0.680),
+                      mats["alu_red"], col, bevel=0.0020, parent=grp)
+        # Flared aft capture guides + glowing green recovery guide beacons
+        rc.create_box(f"Cradle_Flare_{side:+.0f}", (0.012, 0.026, 0.064), (side * 0.194, 0.100, 1.015),
                       mats["alu_dark"], col, rot_deg_g=(0, side * 26.0, 0), bevel=0.002, parent=grp)
-        rc.create_cyl(f"GuideBeacon_{side:+.0f}", 0.0065, 0.015, (side * 0.164, 0.114, 0.925),
-                      (0, 1, 0), mats["led_green_bright"], col, 16, bevel=0.002, parent=grp)
-    rc.create_box("Cradle_CrossFwd", (0.280, 0.014, 0.022), (0.0, 0.088, 0.645), mats["alu_dark"], col, bevel=0.002, parent=grp)
-    rc.create_box("Cradle_CrossAft", (0.280, 0.014, 0.022), (0.0, 0.088, 0.855), mats["alu_dark"], col, bevel=0.002, parent=grp)
-    rc.create_box("Cradle_LatchJaw", (0.044, 0.016, 0.024), (0.0, 0.103, 0.645), mats["alu_red"], col, bevel=0.002, parent=grp)
-    rc.add_empty("Carrier_Cradle_Lock", (0.0, 0.125, 0.760), (0, 0, 0), 0.036, col, parent=grp)
+        rc.create_cyl(f"GuideBeaconBase_{side:+.0f}", 0.0085, 0.008, (side * 0.206, 0.111, 1.030),
+                      (0, 1, 0), mats["alu_dark"], col, 16, bevel=0.0012, parent=grp)
+        rc.create_cyl(f"GuideBeacon_{side:+.0f}", 0.0070, 0.016, (side * 0.206, 0.122, 1.030),
+                      (0, 1, 0), mats["led_green_bright"], col, 16, bevel=0.0022, parent=grp)
+        # 4 Stainless tie-down D-rings aligned with forward & aft locking straps (z = 0.720, 0.880)
+        for ti, tz in enumerate((0.720, 0.880)):
+            _add_tie_down_ring(f"Cradle_TieRing_{tag}_{ti}", (side * 0.188, 0.095, tz), side, mats, col, grp)
 
-    _build_usbl_pole((0.0, 0.022, 0.568), -0.072, mats, col, grp)
+    rc.create_box("Cradle_CrossFwd", (0.362, 0.015, 0.024), (0.0, 0.090, 0.625), mats["alu_dark"], col, bevel=0.002, parent=grp)
+    rc.create_box("Cradle_CrossAft", (0.362, 0.015, 0.024), (0.0, 0.090, 0.935), mats["alu_dark"], col, bevel=0.002, parent=grp)
+    rc.create_box("Cradle_BowStop", (0.140, 0.024, 0.018), (0.0, 0.108, 0.625), mats["rubber"], col, bevel=0.003, parent=grp)
+    # ROV lock origin: 0.104 m above rubber pad top (y=0.108) -> matches 0.140 m KOBRA-6 skid height at 1.345x!
+    rc.add_empty("Carrier_Cradle_Lock", (0.0, 0.212, 0.805), (0, 0, 0), 0.038, col, parent=grp)
+
+    # Twin high-vis ratcheting ROV locking straps (hidden in Godot once ROV deploys!)
+    _build_cradle_lock_straps(
+        "TenderStrap",
+        x_tie=0.197, y_tie=0.101,
+        x_vchock=0.201, y_vchock=0.148,
+        x_shoulder=0.146, y_crest=0.305,
+        z_list=(0.720, 0.880),
+        mats=mats, col=col, parent=grp,
+    )
+
+    # Starboard-offset USBL pole (100% clear of central Waterjet nozzle & reverse bucket!)
+    _build_usbl_pole((0.155, 0.095, 0.565), -0.068, mats, col, grp)
 
 
 # ---------------------------------------------------------------------------
@@ -899,7 +1212,7 @@ def _build_carrier_kit(mats, col, root, utras_dir):
     rc.create_cyl("Tether_HookBody", 0.009, 0.022, (0.0, 0.088, 0.935), (0, 1, 0), mats["steel"], col, 18, bevel=0.002, parent=cg)
     rc.create_cyl("Tether_HookShackle", 0.0105, 0.006, (0.0, 0.072, 0.935), (1, 0, 0), mats["alu_red"], col, 18, bevel=0.0015, parent=cg)
 
-    for side in (-1.0, 1.0):
+    for side, tag in [(-1.0, "L"), (1.0, "R")]:
         rc.create_box(f"HC_Hanger_{side:+.0f}", (0.018, 0.116, 0.028), (side * 0.228, 0.114, 0.535), mats["alu_dark"], col, bevel=0.002, parent=cg)
         rc.create_box(f"HC_Rail_{side:+.0f}", (0.020, 0.020, 0.490), (side * 0.228, 0.062, 0.770), mats["kemi_arch"], col, bevel=0.0028, parent=cg)
         kb0 = Vector((side * 0.228, 0.150, 0.542))
@@ -907,15 +1220,36 @@ def _build_carrier_kit(mats, col, root, utras_dir):
         dk = kb1 - kb0
         rc.create_cyl(f"HC_Brace_{side:+.0f}", 0.006, dk.length, tuple(0.5 * (kb0 + kb1)), tuple(dk.normalized()), mats["alu_silver"], col, 14, parent=cg)
         rc.create_box(f"HC_Pad_{side:+.0f}", (0.026, 0.013, 0.340), (side * 0.214, 0.077, 0.818), mats["rubber"], col, bevel=0.0032, parent=cg)
+        # Sculpted angled rubberized V-chock bumper rail + stainless outer backing rib
+        rc.create_box(f"HC_VChock_{side:+.0f}", (0.018, 0.048, 0.336), (side * 0.232, 0.098, 0.818),
+                      mats["rubber"], col, rot_deg_g=(0.0, 0.0, -side * 16.0), bevel=0.0032, parent=cg)
+        rc.create_box(f"HC_VChockRib_{side:+.0f}", (0.0045, 0.042, 0.328), (side * 0.242, 0.096, 0.818),
+                      mats["kemi_arch"], col, rot_deg_g=(0.0, 0.0, -side * 16.0), bevel=0.0010, parent=cg)
         rc.create_box(f"HC_Flare_{side:+.0f}", (0.012, 0.030, 0.078), (side * 0.256, 0.070, 1.038),
                       mats["alu_dark"], col, rot_deg_g=(0, side * 28.0, 0), bevel=0.002, parent=cg)
         rc.create_cyl(f"GuideBeacon_{side:+.0f}", 0.008, 0.020, (side * 0.268, 0.094, 1.052),
                       (0, 1, 0), mats["led_green_bright"], col, 16, bevel=0.0025, parent=cg)
         rc.create_box(f"HC_LockJaw_{side:+.0f}", (0.016, 0.020, 0.042), (side * 0.198, 0.084, 0.720),
                       mats["alu_red"], col, bevel=0.002, parent=cg)
+        # 4 Stainless tie-down D-rings aligned with carrier locking straps (z = 0.740, 0.900)
+        for ti, tz in enumerate((0.740, 0.900)):
+            _add_tie_down_ring(f"HC_TieRing_{tag}_{ti}", (side * 0.240, 0.064, tz), side, mats, col, cg)
+
     rc.create_box("HC_CrossFwd", (0.460, 0.018, 0.026), (0.0, 0.058, 0.660), mats["alu_dark"], col, bevel=0.0022, parent=cg)
     rc.create_box("HC_CrossAft", (0.460, 0.018, 0.026), (0.0, 0.058, 0.935), mats["alu_dark"], col, bevel=0.0022, parent=cg)
-    rc.add_empty("Carrier_Cradle_Lock", (0.0, 0.125, 0.820), (0, 0, 0), 0.045, col, parent=cg)
+    rc.create_box("HC_BowStop", (0.180, 0.026, 0.020), (0.0, 0.080, 0.660), mats["rubber"], col, bevel=0.0032, parent=cg)
+    # Updated Carrier_Cradle_Lock: 0.1045 m above HC_Pad top (y = 0.0835)
+    rc.add_empty("Carrier_Cradle_Lock", (0.0, 0.188, 0.830), (0, 0, 0), 0.045, col, parent=cg)
+
+    # Twin high-vis ratcheting ROV locking straps spanning wide heavy carrier cradle (x = ±0.228)
+    _build_cradle_lock_straps(
+        "CarrierStrap",
+        x_tie=0.249, y_tie=0.070,
+        x_vchock=0.252, y_vchock=0.125,
+        x_shoulder=0.184, y_crest=0.290,
+        z_list=(0.740, 0.900),
+        mats=mats, col=col, parent=cg,
+    )
 
     rc.create_cyl("USBL_Strut", 0.0075, 0.220, (0.295, 0.164, 0.430), (0, 0, 1), mats["alu_silver"], col, 14, parent=cg)
     _build_usbl_pole((0.295, 0.164, 0.340), -0.115, mats, col, cg)
@@ -1007,28 +1341,34 @@ def build_kemi(variant, out_dir, utras_dir, livery="black", samples=48, do_rende
     flat_pad = (variant == "jet")
     _build_hull_and_deck(mats, grp_hull, root, flat_pad=flat_pad)
     _build_latches_and_hardware(mats, grp_hw, root, flat_pad=flat_pad)
+    _build_hull_sensors(mats, grp_hw, root)
     _build_arch_and_optics(mats, grp_arch, root, include_bow_cam=True)
 
     if variant == "jet":
         _build_waterjet(mats, grp_prop, root)
-        floor_y = -0.106
-        studio_scale = 1.45
+        grp_car = rc.make_col("Mothership_TenderKit", col_root)
+        _build_tender_kit(mats, grp_car, root)
+        floor_y = -0.118
+        studio_scale = 1.78
         views = [
-            ("kemi_jet_hero_front.png", (-1.34, 0.36, -1.28), (0.0, 0.14, 0.02), 50.0, 1440, 900),
-            ("kemi_jet_front.png", (0.0, 0.22, -1.78), (0.0, 0.14, -0.04), 58.0, 1280, 900),
-            ("kemi_jet_hero_rear.png", (1.32, 0.38, 1.82), (0.0, 0.16, 0.14), 48.0, 1440, 900),
-            ("kemi_jet_side.png", (-2.74, 0.16, 0.04), (0.0, 0.15, 0.04), 66.0, 1440, 820),
-            ("kemi_jet_closeup_jet.png", (0.30, 0.00, 0.94), (0.0, -0.02, 0.57), 54.0, 1280, 860),
+            ("kemi_jet_hero_front.png", (-1.66, 0.48, -1.64), (0.0, 0.15, 0.16), 46.0, 1440, 900),
+            ("kemi_jet_front.png", (0.0, 0.22, -1.82), (0.0, 0.14, -0.02), 56.0, 1280, 900),
+            ("kemi_jet_hero_rear.png", (1.68, 0.46, 2.34), (0.0, 0.16, 0.28), 46.0, 1440, 900),
+            ("kemi_jet_side.png", (-3.48, 0.16, 0.24), (0.0, 0.15, 0.24), 64.0, 1440, 820),
+            ("kemi_jet_closeup_jet.png", (0.38, 0.04, 1.02), (0.04, 0.03, 0.62), 48.0, 1280, 860),
         ]
     elif variant == "utras":
         _build_dual_utras_transom(mats, grp_prop, root, utras_dir)
+        grp_car = rc.make_col("Mothership_TenderKit", col_root)
+        _build_tender_kit(mats, grp_car, root)
         floor_y = -0.160
-        studio_scale = 1.50
+        studio_scale = 1.78
         views = [
-            ("kemi_utras_hero_front.png", (-1.40, 0.38, -1.36), (0.0, 0.14, 0.04), 50.0, 1440, 900),
-            ("kemi_utras_hero_rear.png", (1.40, 0.34, 1.92), (0.0, 0.13, 0.18), 48.0, 1440, 900),
-            ("kemi_utras_side.png", (-2.92, 0.15, 0.08), (0.0, 0.14, 0.08), 66.0, 1440, 820),
-            ("kemi_utras_top_34.png", (-1.00, 1.58, -1.10), (0.0, 0.13, 0.08), 48.0, 1440, 900),
+            ("kemi_utras_hero_front.png", (-1.68, 0.50, -1.68), (0.0, 0.15, 0.18), 46.0, 1440, 900),
+            ("kemi_utras_hero_rear.png", (1.68, 0.46, 2.34), (0.0, 0.16, 0.28), 46.0, 1440, 900),
+            ("kemi_utras_side.png", (-3.48, 0.16, 0.24), (0.0, 0.15, 0.24), 64.0, 1440, 820),
+            ("kemi_utras_top_34.png", (1.28, 1.82, 1.60), (0.0, 0.14, 0.28), 46.0, 1440, 900),
+            ("kemi_utras_keel_sensors.png", (-0.34, -0.150, -0.44), (0.0, -0.095, -0.20), 48.0, 1280, 820),
         ]
     elif variant == "tender":
         _build_dual_utras_transom(mats, grp_prop, root, utras_dir)
@@ -1038,9 +1378,9 @@ def build_kemi(variant, out_dir, utras_dir, livery="black", samples=48, do_rende
         studio_scale = 1.78
         views = [
             ("kemi_tender_hero_front.png", (-1.68, 0.50, -1.68), (0.0, 0.15, 0.18), 46.0, 1440, 900),
-            ("kemi_tender_hero_rear.png", (1.68, 0.46, 2.28), (0.0, 0.16, 0.28), 46.0, 1440, 900),
-            ("kemi_tender_side.png", (-3.42, 0.16, 0.22), (0.0, 0.15, 0.22), 64.0, 1440, 820),
-            ("kemi_tender_top_34.png", (1.28, 1.82, 1.54), (0.0, 0.14, 0.26), 46.0, 1440, 900),
+            ("kemi_tender_hero_rear.png", (1.68, 0.46, 2.34), (0.0, 0.16, 0.28), 46.0, 1440, 900),
+            ("kemi_tender_side.png", (-3.48, 0.16, 0.24), (0.0, 0.15, 0.24), 64.0, 1440, 820),
+            ("kemi_tender_top_34.png", (1.28, 1.82, 1.60), (0.0, 0.14, 0.28), 46.0, 1440, 900),
         ]
     else:  # carrier
         grp_car = rc.make_col("Mothership_CarrierKit", col_root)
@@ -1057,6 +1397,18 @@ def build_kemi(variant, out_dir, utras_dir, livery="black", samples=48, do_rende
     bpy.context.view_layer.update()
     no, nt = rc.count_stats(col_root)
     print(f"[STATS] degz_kemi_{variant}: {no} mesh objects, {nt:,} eval tris")
+    # Verify key Godot integration anchor nodes are present
+    req_nodes = [
+        "WinchCam_Pod", "WinchCam_Anchor",
+        "Sensor_DVL_Pod", "Sensor_Sonar_Pod",
+        "Carrier_LARS_Cradle", "Cradle_LockStraps",
+        "Carrier_Cradle_Lock", "Carrier_Winch_Drum",
+        "Carrier_AFrame_Pivot", "Carrier_Tether_WinchPoint",
+    ]
+    missing = [n for n in req_nodes if bpy.data.objects.get(n) is None]
+    if missing:
+        raise RuntimeError(f"Missing required nodes in degz_kemi_{variant}: {missing}")
+    print(f"[NODES] degz_kemi_{variant}: verified {len(req_nodes)}/{len(req_nodes)} required nodes OK")
 
     os.makedirs(out_dir, exist_ok=True)
     rc.export_glb(col_root, os.path.join(out_dir, f"degz_kemi_{variant}.glb"))

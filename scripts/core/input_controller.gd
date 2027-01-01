@@ -10,6 +10,7 @@ extends Node
 
 signal command_triggered(cmd_id: String)
 signal config_reloaded()
+signal axis_param_changed(axis_name: String, dz: float, expo: float)
 
 const CONFIG_PATH := "user://controls_config.json"
 const TRIGGER_THRESHOLD: float = 0.55
@@ -52,16 +53,16 @@ const ACTION_CATALOG: Array[Dictionary] = [
 	{"id": "mode_alt_hold", "label": "Mod: ALT HOLD (Dip Takip)", "category": "joy"},
 	{"id": "toggle_roll_pitch", "label": "Roll/Pitch Çubuk Geçişi", "category": "joy"},
 	{"id": "level_trim", "label": "Pitch/Roll Trimini Sıfırla", "category": "both"},
-	{"id": "lights_down", "label": "Lumen Fener Kıs (-%25)", "category": "joy"},
+	{"id": "lights_down", "label": "Lumen Fener Kıs (-%25)", "category": "both"},
 	{"id": "lights_up", "label": "Lumen Fener Aç (+%25 / Döngü)", "category": "both"},
 	{"id": "toggle_lasers", "label": "10 cm Ölçüm Lazeri", "category": "both"},
 	{"id": "toggle_isp", "label": "Görüntü Modu / ISP", "category": "both"},
 	{"id": "cycle_camera", "label": "Kamera Görünümü (FPV/Dış)", "category": "both"},
 	{"id": "gain_down", "label": "Pilot Gücü (Gain -)", "category": "both"},
 	{"id": "gain_up", "label": "Pilot Gücü (Gain +)", "category": "both"},
+	{"id": "arm_control", "label": "5 eksenli kol / Araç kontrolü", "category": "both"},
+	{"id": "arm_center", "label": "Kolu merkezle", "category": "both"},
 	{"id": "tool_use", "label": "Kıskaç / Aktif Alet Kullan", "category": "both"},
-	{"id": "tool_next", "label": "Sonraki Görev Aleti", "category": "both"},
-	{"id": "tool_prev", "label": "Önceki Görev Aleti", "category": "joy"},
 	{"id": "take_photo", "label": "İnceleme Fotoğrafı Çek", "category": "both"},
 	{"id": "maintenance_repair", "label": "TMS Bakım & Onarım", "category": "key"},
 	{"id": "gimbal_center", "label": "Kamera Gimbalini Ortala (0°)", "category": "joy"},
@@ -86,6 +87,7 @@ var _smoothed_axes: Dictionary = {
 	"pitch": 0.0, "yaw": 0.0, "roll": 0.0,
 }
 var _rt_was_pressed: bool = false
+var _axis_btn_was_pressed: Dictionary = {}
 var _trigger_bipolar: Dictionary = {}
 
 
@@ -98,6 +100,8 @@ func _ready() -> void:
 
 
 func _on_joy_changed(_device: int, _connected: bool) -> void:
+	_trigger_bipolar.clear()
+	_axis_btn_was_pressed.clear()
 	_refresh_gamepad_name()
 
 
@@ -142,6 +146,7 @@ func _load_defaults(profile_id: int) -> void:
 		"mode_depth_hold": KEY_3,
 		"mode_pos_hold": KEY_4,
 		"level_trim": KEY_X,
+		"lights_down": KEY_SEMICOLON,
 		"lights_up": KEY_L,
 		"toggle_lasers": KEY_K,
 		"toggle_isp": KEY_I,
@@ -149,7 +154,8 @@ func _load_defaults(profile_id: int) -> void:
 		"gain_down": KEY_BRACKETLEFT,
 		"gain_up": KEY_BRACKETRIGHT,
 		"tool_use": KEY_F,
-		"tool_next": KEY_T,
+		"arm_control": KEY_F2,
+		"arm_center": KEY_HOME,
 		"take_photo": KEY_C,
 		"maintenance_repair": KEY_H,
 		"reset_rov": KEY_R,
@@ -176,8 +182,6 @@ func _load_defaults(profile_id: int) -> void:
 		"cam_tilt_down": {"type": "btn", "index": JOY_BUTTON_DPAD_DOWN, "shift": false},
 		"gain_down": {"type": "btn", "index": JOY_BUTTON_DPAD_LEFT, "shift": false},
 		"gain_up": {"type": "btn", "index": JOY_BUTTON_DPAD_RIGHT, "shift": false},
-		"tool_prev": {"type": "btn", "index": JOY_BUTTON_DPAD_LEFT, "shift": true},
-		"tool_next": {"type": "btn", "index": JOY_BUTTON_DPAD_RIGHT, "shift": true},
 		"tool_use": {"type": "axis", "index": JOY_AXIS_TRIGGER_RIGHT, "dir": 1.0, "shift": false},
 		"take_photo": {"type": "axis", "index": JOY_AXIS_TRIGGER_RIGHT, "dir": 1.0, "shift": true},
 		"gimbal_center": {"type": "btn", "index": JOY_BUTTON_LEFT_STICK, "shift": false},
@@ -259,22 +263,32 @@ func toggle_roll_pitch_guarded() -> bool:
 	return roll_pitch_mode
 
 
-func apply_controller_preset(preset_id: int) -> void:
+func apply_controller_preset(preset_id: int, reset_bindings: bool = false) -> void:
 	controller_preset = clampi(preset_id, ControllerPreset.XBOX, ControllerPreset.PLAYSTATION)
-	# All 3 presets share Godot SDL standardized button indices while displaying accurate controller labels
-	joy_bindings["arm"] = {"type": "btn", "index": JOY_BUTTON_START, "shift": false}
-	joy_bindings["disarm"] = {"type": "btn", "index": JOY_BUTTON_BACK, "shift": false}
-	joy_bindings["reset_rov"] = {"type": "btn", "index": JOY_BUTTON_BACK, "shift": true}
-	joy_bindings["mode_stabilize"] = {"type": "btn", "index": JOY_BUTTON_A, "shift": false}
-	joy_bindings["mode_pos_hold"] = {"type": "btn", "index": JOY_BUTTON_A, "shift": true}
-	joy_bindings["mode_depth_hold"] = {"type": "btn", "index": JOY_BUTTON_B, "shift": false}
-	joy_bindings["mode_alt_hold"] = {"type": "btn", "index": JOY_BUTTON_B, "shift": true}
-	joy_bindings["mode_manual"] = {"type": "btn", "index": JOY_BUTTON_X, "shift": false}
-	joy_bindings["toggle_lasers"] = {"type": "btn", "index": JOY_BUTTON_X, "shift": true}
-	joy_bindings["level_trim"] = {"type": "btn", "index": JOY_BUTTON_Y, "shift": false}
-	joy_bindings["toggle_roll_pitch"] = {"type": "btn", "index": JOY_BUTTON_Y, "shift": true}
-	joy_bindings["tool_use"] = {"type": "axis", "index": JOY_AXIS_TRIGGER_RIGHT, "dir": 1.0, "shift": false}
-	joy_bindings["take_photo"] = {"type": "axis", "index": JOY_AXIS_TRIGGER_RIGHT, "dir": 1.0, "shift": true}
+	if reset_bindings:
+		# Only overwrite bindings when explicitly requested via Reset to Defaults!
+		joy_bindings["arm"] = {"type": "btn", "index": JOY_BUTTON_START, "shift": false}
+		joy_bindings["disarm"] = {"type": "btn", "index": JOY_BUTTON_BACK, "shift": false}
+		joy_bindings["reset_rov"] = {"type": "btn", "index": JOY_BUTTON_BACK, "shift": true}
+		joy_bindings["mode_stabilize"] = {"type": "btn", "index": JOY_BUTTON_A, "shift": false}
+		joy_bindings["mode_pos_hold"] = {"type": "btn", "index": JOY_BUTTON_A, "shift": true}
+		joy_bindings["mode_depth_hold"] = {"type": "btn", "index": JOY_BUTTON_B, "shift": false}
+		joy_bindings["mode_alt_hold"] = {"type": "btn", "index": JOY_BUTTON_B, "shift": true}
+		joy_bindings["mode_manual"] = {"type": "btn", "index": JOY_BUTTON_X, "shift": false}
+		joy_bindings["toggle_lasers"] = {"type": "btn", "index": JOY_BUTTON_X, "shift": true}
+		joy_bindings["level_trim"] = {"type": "btn", "index": JOY_BUTTON_Y, "shift": false}
+		joy_bindings["toggle_roll_pitch"] = {"type": "btn", "index": JOY_BUTTON_Y, "shift": true}
+		joy_bindings["lights_down"] = {"type": "btn", "index": JOY_BUTTON_LEFT_SHOULDER, "shift": false}
+		joy_bindings["toggle_isp"] = {"type": "btn", "index": JOY_BUTTON_LEFT_SHOULDER, "shift": true}
+		joy_bindings["lights_up"] = {"type": "btn", "index": JOY_BUTTON_RIGHT_SHOULDER, "shift": false}
+		joy_bindings["cycle_camera"] = {"type": "btn", "index": JOY_BUTTON_RIGHT_SHOULDER, "shift": true}
+		joy_bindings["cam_tilt_up"] = {"type": "btn", "index": JOY_BUTTON_DPAD_UP, "shift": false}
+		joy_bindings["cam_tilt_down"] = {"type": "btn", "index": JOY_BUTTON_DPAD_DOWN, "shift": false}
+		joy_bindings["gain_down"] = {"type": "btn", "index": JOY_BUTTON_DPAD_LEFT, "shift": false}
+		joy_bindings["gain_up"] = {"type": "btn", "index": JOY_BUTTON_DPAD_RIGHT, "shift": false}
+		joy_bindings["tool_use"] = {"type": "axis", "index": JOY_AXIS_TRIGGER_RIGHT, "dir": 1.0, "shift": false}
+		joy_bindings["take_photo"] = {"type": "axis", "index": JOY_AXIS_TRIGGER_RIGHT, "dir": 1.0, "shift": true}
+		joy_bindings["gimbal_center"] = {"type": "btn", "index": JOY_BUTTON_LEFT_STICK, "shift": false}
 	save_config()
 	config_reloaded.emit()
 
@@ -307,12 +321,22 @@ func rebind_joy(action_id: String, bind_dict: Dictionary) -> void:
 	config_reloaded.emit()
 
 
-func set_axis_param(axis_name: String, param: String, val: Variant) -> void:
+func set_axis_param(axis_name: String, param: String, val: Variant, persist: bool = true) -> void:
 	if not axis_settings.has(axis_name):
 		return
-	axis_settings[axis_name][param] = val
-	save_config()
-	config_reloaded.emit()
+	if param == "deadzone":
+		axis_settings[axis_name][param] = clampf(float(val), 0.02, 0.30)
+	elif param == "expo":
+		axis_settings[axis_name][param] = clampf(float(val), 0.0, 0.80)
+	else:
+		axis_settings[axis_name][param] = val
+	if persist:
+		save_config()
+	axis_param_changed.emit(
+		axis_name,
+		float(axis_settings[axis_name].get("deadzone", 0.12)),
+		float(axis_settings[axis_name].get("expo", 0.35))
+	)
 
 
 func _sync_input_map() -> void:
@@ -428,18 +452,33 @@ func _is_key_down(action_id: String) -> bool:
 	return Input.is_physical_key_pressed(kc as Key)
 
 
+func _is_joy_binding_held(dev: int, action_id: String, shifted: bool) -> bool:
+	var bd_v: Variant = joy_bindings.get(action_id)
+	if not (bd_v is Dictionary):
+		return false
+	var bd := bd_v as Dictionary
+	if bool(bd.get("shift", false)) != shifted:
+		return false
+	var btype: String = str(bd.get("type", ""))
+	var idx: int = int(bd.get("index", -1))
+	if idx < 0:
+		return false
+	if btype == "btn":
+		return Input.is_joy_button_pressed(dev, idx as JoyButton)
+	if btype == "axis":
+		if idx == JOY_AXIS_TRIGGER_LEFT or idx == JOY_AXIS_TRIGGER_RIGHT:
+			return _read_trigger_normalized(dev, idx) > TRIGGER_THRESHOLD
+		var dir_v: float = float(bd.get("dir", 1.0))
+		return (Input.get_joy_axis(dev, idx as JoyAxis) * dir_v) > TRIGGER_THRESHOLD
+	return false
+
+
 func is_tool_held() -> bool:
 	if _is_key_down("tool_use"):
 		return true
 	var pads: Array[int] = Input.get_connected_joypads()
 	if not pads.is_empty():
-		var jb: Variant = joy_bindings.get("tool_use")
-		if jb is Dictionary and not is_shift_held():
-			var jd: Dictionary = jb
-			if str(jd.get("type", "")) == "axis":
-				return _read_trigger_normalized(pads[0], int(jd.get("index", JOY_AXIS_TRIGGER_RIGHT))) > TRIGGER_THRESHOLD
-			elif str(jd.get("type", "")) == "btn":
-				return Input.is_joy_button_pressed(pads[0], int(jd.get("index", JOY_BUTTON_A)) as JoyButton)
+		return _is_joy_binding_held(pads[0], "tool_use", is_shift_held())
 	return false
 
 
@@ -532,16 +571,25 @@ static func shape_axis_custom(raw: float, deadzone: float = 0.12, expo: float = 
 	return curved * (1.0 if raw >= 0.0 else -1.0)
 
 
-func sample_axes(dt: float = 0.016) -> Dictionary:
-	# Check analog trigger edge for RT (tool_use) / LT+RT (take_photo) using unified 0.55 threshold
+func sample_axes(dt: float = 0.016, moving_arm: bool = false) -> Dictionary:
+	# Dynamically monitor all analog axis-bound actions from joy_bindings (no hardcoded RT/D-Pad)
 	var pads: Array[int] = Input.get_connected_joypads()
+	var shifted: bool = is_shift_held() if not pads.is_empty() else false
 	if not pads.is_empty() and not capture_suppressed:
-		var rt_val: float = _read_trigger_normalized(pads[0], JOY_AXIS_TRIGGER_RIGHT)
-		var rt_now: bool = rt_val > TRIGGER_THRESHOLD
-		if rt_now and not _rt_was_pressed:
-			command_triggered.emit("take_photo" if is_shift_held() else "tool_use")
-		_rt_was_pressed = rt_now
+		var dev: int = pads[0]
+		for action_id in joy_bindings.keys():
+			var aid_s: String = str(action_id)
+			var bd_v: Variant = joy_bindings[action_id]
+			if not (bd_v is Dictionary) or str((bd_v as Dictionary).get("type", "")) != "axis":
+				continue
+			var active_now: bool = _is_joy_binding_held(dev, aid_s, shifted)
+			var was_active: bool = bool(_axis_btn_was_pressed.get(aid_s, false))
+			if active_now and not was_active:
+				command_triggered.emit(aid_s)
+			_axis_btn_was_pressed[aid_s] = active_now
+		_rt_was_pressed = bool(_axis_btn_was_pressed.get("tool_use", false)) or bool(_axis_btn_was_pressed.get("take_photo", false))
 	else:
+		_axis_btn_was_pressed.clear()
 		_rt_was_pressed = false
 
 	# Keyboard digital axes
@@ -553,7 +601,7 @@ func sample_axes(dt: float = 0.016) -> Dictionary:
 	var k_roll: float = (1.0 if _is_key_down("move_roll_pos") else 0.0) - (1.0 if _is_key_down("move_roll_neg") else 0.0)
 
 	# Gamepad analog axes (roll_pitch_mode strictly guarded by enable_roll_pitch_toggle!)
-	var rp_active: bool = enable_roll_pitch_toggle and roll_pitch_mode
+	var rp_active: bool = enable_roll_pitch_toggle and roll_pitch_mode and not moving_arm
 	var j_heave: float = _read_joy_axis_shaped("heave")
 	var j_yaw: float = _read_joy_axis_shaped("yaw")
 	var j_surge: float = 0.0 if rp_active else _read_joy_axis_shaped("surge")
@@ -568,13 +616,18 @@ func sample_axes(dt: float = 0.016) -> Dictionary:
 	var raw_pitch: float = clampf(k_pitch + j_pitch, -1.0, 1.0)
 	var raw_roll: float = clampf(k_roll + j_roll, -1.0, 1.0)
 
-	# Camera gimbal tilt (Keyboard arrows or D-Pad Up/Down when Shift not held)
+	# Camera gimbal tilt (Keyboard keys or dynamic joy_bindings for cam_tilt_up / cam_tilt_down)
 	var tilt: float = (1.0 if _is_key_down("cam_tilt_up") else 0.0) - (1.0 if _is_key_down("cam_tilt_down") else 0.0)
-	if not pads.is_empty() and not is_shift_held():
-		if Input.is_joy_button_pressed(pads[0], JOY_BUTTON_DPAD_UP):
+	if not pads.is_empty():
+		if _is_joy_binding_held(pads[0], "cam_tilt_up", shifted):
 			tilt = 1.0
-		elif Input.is_joy_button_pressed(pads[0], JOY_BUTTON_DPAD_DOWN):
+		elif _is_joy_binding_held(pads[0], "cam_tilt_down", shifted):
 			tilt = -1.0
+
+	# Joint speeds are limited by the servos. Do not carry pilot inertia across modes.
+	if moving_arm:
+		clear_axis_history()
+		return {"arm": Vector4(-raw_sway, raw_heave, raw_surge, -raw_yaw), "cam_tilt": tilt}
 
 	# Smooth underwater pilot command shaping:
 	# - Digital keyboard keys ramp smoothly (4.2/s rise, 6.4/s fall) so brief taps allow delicate
@@ -610,6 +663,11 @@ func sample_axes(dt: float = 0.016) -> Dictionary:
 		"roll": float(_smoothed_axes["roll"]),
 		"cam_tilt": tilt,
 	}
+
+
+func clear_axis_history() -> void:
+	for axis in _smoothed_axes:
+		_smoothed_axes[axis] = 0.0
 
 
 func get_key_for_action(action_id: String) -> int:

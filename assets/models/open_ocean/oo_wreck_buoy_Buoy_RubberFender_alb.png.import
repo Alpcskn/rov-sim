@@ -1,0 +1,37 @@
+[remap]
+
+importer="texture"
+type="CompressedTexture2D"
+uid="uid://d4nlhtlgm1yy7"
+path="res://.godot/imported/oo_wreck_buoy_Buoy_RubberFender_alb.png-83b9ba24745ff28e0bd6e779418baf64.ctex"
+metadata={
+"vram_texture": false
+}
+generator_parameters={
+"md5": "2a065bf222e87a398f20935eb731c121"
+}
+
+[deps]
+
+source_file="res://assets/models/open_ocean/oo_wreck_buoy_Buoy_RubberFender_alb.png"
+dest_files=["res://.godot/imported/oo_wreck_buoy_Buoy_RubberFender_alb.png-83b9ba24745ff28e0bd6e779418baf64.ctex"]
+
+[params]
+
+compress/mode=0
+compress/high_quality=false
+compress/lossy_quality=0.7
+compress/hdr_compression=1
+compress/normal_map=0
+compress/channel_pack=0
+mipmaps/generate=true
+mipmaps/limit=-1
+roughness/mode=0
+roughness/src_normal=""
+process/fix_alpha_border=true
+process/premult_alpha=false
+process/normal_map_invert_y=false
+process/hdr_as_srgb=false
+process/hdr_clamp_exposure=false
+process/size_limit=0
+detect_3d/compress_to=1

@@ -7,6 +7,7 @@ extends Node
 
 const DEFAULT_PORT: int = 9002
 const SITL_MAGIC: int = 18458
+const MavlinkBridgeScript := preload("res://scripts/network/mavlink_bridge.gd")
 
 var _udp := PacketPeerUDP.new()
 var enabled: bool = false
@@ -155,9 +156,16 @@ static func build_state_json(rov: ROVVehicle, sim_time_s: float) -> String:
 	var pos_ned := [-rov.global_position.z, rov.global_position.x, -rov.global_position.y]
 	var vel_ned := [-rov.linear_velocity.z, rov.linear_velocity.x, -rov.linear_velocity.y]
 	var ang_loc: Vector3 = b_inv * rov.angular_velocity
-	var gyro_ned := [-ang_loc.z, -ang_loc.x, -ang_loc.y]
-	var acc_loc: Vector3 = b_inv * (Vector3(0.0, ROVConfig.GRAVITY, 0.0))
-	var acc_ned := [-acc_loc.z, acc_loc.x, -acc_loc.y]
+	var g_frd: Vector3 = MavlinkBridgeScript.godot_body_to_frd(ang_loc)
+	var gyro_ned := [g_frd.x, g_frd.y, g_frd.z]
+	var lin_acc := Vector3.ZERO
+	if "_accel_world_filt" in rov:
+		var a_val: Variant = rov.get("_accel_world_filt")
+		if a_val is Vector3:
+			lin_acc = a_val as Vector3
+	var acc_loc: Vector3 = b_inv * (Vector3(0.0, ROVConfig.GRAVITY, 0.0) + lin_acc)
+	var a_frd: Vector3 = MavlinkBridgeScript.godot_body_to_frd(acc_loc)
+	var acc_ned := [a_frd.x, a_frd.y, a_frd.z]
 	var att_ned := [
 		-_wrap_pi(euler.z),
 		euler.x,

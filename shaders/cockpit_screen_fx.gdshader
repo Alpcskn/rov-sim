@@ -141,7 +141,7 @@ void fragment() {
 	}
 	// Mode 3: Clean Slate-Crimson Thermal & Edge Synthetic Vision
 	else if (vision_mode == 3) {
-		vec2 px = vec2(1.0 / 1280.0, 1.0 / 720.0) * 1.5;
+		vec2 px = SCREEN_PIXEL_SIZE * 1.5;
 		float l_c = dot(texture(screen_tex, uv_dist).rgb, vec3(0.3, 0.59, 0.11));
 		float l_r = dot(texture(screen_tex, uv_dist + vec2(px.x, 0.0)).rgb, vec3(0.3, 0.59, 0.11));
 		float l_u = dot(texture(screen_tex, uv_dist + vec2(0.0, px.y)).rgb, vec3(0.3, 0.59, 0.11));

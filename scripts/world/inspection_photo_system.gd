@@ -14,6 +14,7 @@ const MAX_DIST_M: float = 2.8
 
 var certified_photos_count: int = 0
 var saved_photo_paths: Array[String] = []
+var _photographed_leaks: Dictionary = {}
 var last_feedback: String = ""
 var last_feedback_ok: bool = false
 var feedback_timer: float = 0.0
@@ -23,6 +24,7 @@ var shutter_flash: float = 0.0
 func reset() -> void:
 	certified_photos_count = 0
 	saved_photo_paths.clear()
+	_photographed_leaks.clear()
 	last_feedback = ""
 	last_feedback_ok = false
 	feedback_timer = 0.0
@@ -67,12 +69,13 @@ func evaluate_best_target(rov: ROVVehicle, world: UnderwaterWorld, hazards: Haza
 		})
 	for li in range(world.leak_positions.size()):
 		candidates.append({
-			"ref": null,
+			"ref": {"kind": "pipeline_leak", "leak_idx": li},
 			"kind": "pipeline_leak",
+			"leak_idx": li,
 			"label": "Boru Hattı Noktası #%d" % (li + 1),
 			"pos": world.leak_positions[li],
 			"cleaned": true,
-			"photographed": false,
+			"photographed": bool(_photographed_leaks.get(li, false)),
 		})
 
 	var best: Dictionary = {}
@@ -96,34 +99,47 @@ func evaluate_best_target(rov: ROVVehicle, world: UnderwaterWorld, hazards: Haza
 
 	var dist_m: float = float(best["distance_m"])
 	var align_dot: float = float(best["align_dot"])
+	var is_leak_kind: bool = (str(best.get("kind", "")) == "pipeline_leak")
+	var already_photographed: bool = bool(best.get("photographed", false))
+	var duplicate_leak: bool = is_leak_kind and already_photographed
 	var cleaned_ok: bool = bool(best["cleaned"])
 	var centered_ok: bool = align_dot >= 0.86
 	var distance_ok: bool = (dist_m >= MIN_DIST_M and dist_m <= MAX_DIST_M)
-	var lasers_ok: bool = rov.lasers_enabled
+	var power_ok: bool = (not rov.battery_dead) and (rov.bms_tier < 2)
+	var lasers_ok: bool = power_ok and rov.lasers_enabled
 	var depth_m: float = maxf(0.0, -rov.global_position.y)
 	var in_dark: bool = (
 		world.env_profile == UnderwaterWorld.EnvironmentProfile.NIGHT_DIVE
+		or world.env_profile == UnderwaterWorld.EnvironmentProfile.TURBID_LAKE
 		or depth_m > 18.0
 		or (hazards != null and hazards.is_inside_dark_interior(rov.global_position))
 	)
-	var lighting_ok: bool = (not in_dark) or (rov.lights_enabled and rov.light_level >= 0.45)
+	var lighting_ok: bool = (not in_dark) or (power_ok and rov.lights_enabled and rov.light_level >= 0.45)
 
-	var all_ok: bool = cleaned_ok and centered_ok and distance_ok and lasers_ok and lighting_ok
+	var all_ok: bool = (not duplicate_leak) and cleaned_ok and centered_ok and distance_ok and lasers_ok and lighting_ok
 	var reasons: Array[String] = []
+	if duplicate_leak:
+		reasons.append("Bu boru hattı kaçağı zaten fotoğraflandı")
+	if not power_ok:
+		reasons.append("Batarya kritik (BMS Kademe 2+ / 0V): far ve lazer kilitli")
 	if not cleaned_ok:
-		reasons.append("Önce Temizleme Fırçasıyla [T/F] yosunu temizle")
+		reasons.append("Önce Atölyede Temizleme Fırçası takıp [F] ile yosunu temizle")
 	if not centered_ok:
 		reasons.append("Hedefi kamera merkezine ortala")
 	if not distance_ok:
 		reasons.append("Mesafe %.2fm (1.0–2.8m olmalı)" % dist_m)
-	if not lasers_ok:
+	if power_ok and not lasers_ok:
 		reasons.append("10 cm Ölçüm Lazerini [K] aç")
-	if not lighting_ok:
+	if power_ok and not lighting_ok:
 		reasons.append("Karanlık bölgede Lumen Feneri [L] aç")
 
 	return {
 		"has_target": true,
 		"all_ok": all_ok,
+		"kind": str(best.get("kind", "")),
+		"leak_idx": int(best.get("leak_idx", -1)),
+		"already_photographed": already_photographed,
+		"power_ok": power_ok,
 		"label": str(best["label"]),
 		"ref": best["ref"],
 		"distance_m": dist_m,
@@ -173,7 +189,12 @@ func capture_inspection_photo(viewport: Viewport, rov: ROVVehicle, world: Underw
 		stub.save_png(full_abs)
 
 	var ref_v: Variant = eval.get("ref")
-	if ref_v is Dictionary:
+	if str(eval.get("kind", "")) == "pipeline_leak":
+		var l_idx: int = int(eval.get("leak_idx", -1))
+		if l_idx >= 0 and not bool(_photographed_leaks.get(l_idx, false)):
+			_photographed_leaks[l_idx] = true
+			certified_photos_count += 1
+	elif ref_v is Dictionary:
 		var bp: Dictionary = ref_v
 		if not bool(bp.get("photographed", false)):
 			bp["photographed"] = true

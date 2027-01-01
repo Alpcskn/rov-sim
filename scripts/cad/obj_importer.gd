@@ -4,6 +4,17 @@ extends RefCounted
 ## Runtime Wavefront OBJ + sibling MTL loader.
 
 
+static func _strip_inline_comment(line: String) -> String:
+	var hash_idx: int = line.find("#")
+	if hash_idx >= 0:
+		return line.substr(0, hash_idx).strip_edges()
+	return line.strip_edges()
+
+
+static func _tokenize_ws(line: String) -> PackedStringArray:
+	return line.replace("\t", " ").replace("\r", " ").split(" ", false)
+
+
 static func _parse_mtl(mtl_path: String) -> Dictionary:
 	var mats: Dictionary = {}
 	if not FileAccess.file_exists(mtl_path):
@@ -15,16 +26,17 @@ static func _parse_mtl(mtl_path: String) -> Dictionary:
 	f.close()
 	var current_mat: String = ""
 	for raw_line in text.split("\n", false):
-		var line: String = raw_line.strip_edges()
-		if line.is_empty() or line.begins_with("#"):
+		var line: String = _strip_inline_comment(raw_line)
+		if line.is_empty():
 			continue
-		var parts: PackedStringArray = line.split(" ", false)
+		var parts: PackedStringArray = _tokenize_ws(line)
 		if parts.is_empty():
 			continue
-		if parts[0] == "newmtl" and parts.size() >= 2:
+		var tag: String = parts[0].to_lower()
+		if tag == "newmtl" and parts.size() >= 2:
 			current_mat = parts[1]
 			mats[current_mat] = Color(0.7, 0.75, 0.8, 1.0)
-		elif parts[0] == "Kd" and parts.size() >= 4 and not current_mat.is_empty():
+		elif tag == "kd" and parts.size() >= 4 and not current_mat.is_empty():
 			mats[current_mat] = Color(float(parts[1]), float(parts[2]), float(parts[3]), 1.0)
 	return mats
 
@@ -40,17 +52,18 @@ static func load_triangles(path: String) -> Dictionary:
 	var obj_normals: Array[Vector3] = []
 	var mtl_colors: Dictionary = {}
 	var active_mat: String = "obj_default"
+	var active_group: String = ""
 
-	# Per-material buckets: mat_name -> {"vertices": PackedVector3Array, "normals": PackedVector3Array}
+	# Per-(group, material) buckets so o / g / usemtl changes export distinct parts
 	var buckets: Dictionary = {}
 
 	var base_dir: String = path.get_base_dir()
 
 	for raw_line in text.split("\n", false):
-		var line: String = raw_line.strip_edges()
-		if line.is_empty() or line.begins_with("#"):
+		var line: String = _strip_inline_comment(raw_line)
+		if line.is_empty():
 			continue
-		var parts: PackedStringArray = line.split(" ", false)
+		var parts: PackedStringArray = _tokenize_ws(line)
 		if parts.is_empty():
 			continue
 		var tag: String = parts[0]
@@ -58,6 +71,8 @@ static func load_triangles(path: String) -> Dictionary:
 			var mtl_file: String = line.substr(6).strip_edges()
 			var full_mtl: String = base_dir.path_join(mtl_file)
 			mtl_colors.merge(_parse_mtl(full_mtl), true)
+		elif (tag == "o" or tag == "g") and parts.size() >= 2:
+			active_group = line.substr(1).strip_edges().replace("\t", " ")
 		elif tag == "usemtl" and parts.size() >= 2:
 			active_mat = parts[1]
 		elif tag == "v" and parts.size() >= 4:
@@ -65,12 +80,15 @@ static func load_triangles(path: String) -> Dictionary:
 		elif tag == "vn" and parts.size() >= 4:
 			obj_normals.append(Vector3(float(parts[1]), float(parts[2]), float(parts[3])).normalized())
 		elif tag == "f" and parts.size() >= 4:
-			if not buckets.has(active_mat):
-				buckets[active_mat] = {
+			var b_key: String = active_mat if active_group.is_empty() else (active_group if active_mat == "obj_default" else "%s/%s" % [active_group, active_mat])
+			if not buckets.has(b_key):
+				buckets[b_key] = {
 					"vertices": PackedVector3Array(),
 					"normals": PackedVector3Array(),
+					"material_name": active_mat,
+					"part_name": b_key,
 				}
-			var b: Dictionary = buckets[active_mat]
+			var b: Dictionary = buckets[b_key]
 			var b_verts: PackedVector3Array = b["vertices"]
 			var b_norms: PackedVector3Array = b["normals"]
 
@@ -80,11 +98,14 @@ static func load_triangles(path: String) -> Dictionary:
 				var tok: String = parts[idx_i]
 				var sub: PackedStringArray = tok.split("/", true)
 				var vi_raw: int = int(sub[0])
+				if vi_raw == 0:
+					continue
 				var vi: int = vi_raw - 1 if vi_raw > 0 else positions.size() + vi_raw
 				var ni: int = -1
 				if sub.size() >= 3 and not sub[2].is_empty():
 					var ni_raw: int = int(sub[2])
-					ni = ni_raw - 1 if ni_raw > 0 else obj_normals.size() + ni_raw
+					if ni_raw != 0:
+						ni = ni_raw - 1 if ni_raw > 0 else obj_normals.size() + ni_raw
 				face_v.append(vi)
 				face_n.append(ni)
 
@@ -118,9 +139,10 @@ static func load_triangles(path: String) -> Dictionary:
 			b["normals"] = b_norms
 
 	var surfaces: Array[Dictionary] = []
-	for mat_key in buckets.keys():
-		var mat_name: String = str(mat_key)
-		var bucket: Dictionary = buckets[mat_key]
+	for b_key in buckets.keys():
+		var bucket: Dictionary = buckets[b_key]
+		var mat_name: String = str(bucket["material_name"])
+		var part_name: String = str(bucket["part_name"])
 		var verts: PackedVector3Array = bucket["vertices"]
 		if verts.is_empty():
 			continue
@@ -132,6 +154,7 @@ static func load_triangles(path: String) -> Dictionary:
 			"normals": bucket["normals"],
 			"color": col,
 			"material_name": mat_name,
+			"part_name": part_name,
 		})
 
 	if surfaces.is_empty():

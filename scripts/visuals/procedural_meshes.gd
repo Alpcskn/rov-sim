@@ -305,6 +305,68 @@ static func build_tapered_pontoon(length: float = 4.8, width: float = 0.64, heig
 	return build_shipwreck_hull(length, width, height)
 
 
+static func build_flat_bottom_foam_block(width: float, height: float, length: float, bevel: float = 0.006) -> ArrayMesh:
+	## Flat-bottomed CNC-machined syntactic buoyancy block for CAD hulls.
+	## Bottom sits 100% flat at y = -height*0.5 across the entire length/width (ZERO hover wedge!),
+	## while top/vertical edges carry a crisp subtle marine chamfer.
+	var key: String = "flatfoam_%.3f_%.3f_%.3f_%.3f" % [width, height, length, bevel]
+	if _mesh_cache.has(key):
+		return _mesh_cache[key] as ArrayMesh
+
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var hw: float = width * 0.5
+	var hh: float = height * 0.5
+	var hl: float = length * 0.5
+	var b: float = minf(bevel, minf(hw, minf(hh, hl)) * 0.35)
+
+	var z_list: Array[float] = [-hl, -hl + b, hl - b, hl]
+	var rings: Array[Array] = []
+	for i in range(z_list.size()):
+		var z: float = z_list[i]
+		var end_shrink: float = b if (i == 0 or i == 3) else 0.0
+		var w_out: float = maxf(0.006, hw - end_shrink)
+		var w_top: float = maxf(0.004, w_out - b)
+		var y_top: float = hh - (b * 0.65 if (i == 0 or i == 3) else 0.0)
+		var y_shoulder: float = maxf(-hh + 0.004, y_top - b)
+		# Flat bottom ALWAYS stays at y = -hh with full w_out width along the rails!
+		rings.append([
+			Vector3(-w_top, y_top, z),
+			Vector3(w_top, y_top, z),
+			Vector3(w_out, y_shoulder, z),
+			Vector3(w_out, -hh, z),
+			Vector3(-w_out, -hh, z),
+			Vector3(-w_out, y_shoulder, z),
+		])
+
+	var n: int = 6
+	for i in range(rings.size() - 1):
+		var r0: Array = rings[i]
+		var r1: Array = rings[i + 1]
+		for k in range(n):
+			var kn: int = (k + 1) % n
+			_add_quad(st, r0[k] as Vector3, r0[kn] as Vector3, r1[kn] as Vector3, r1[k] as Vector3)
+
+	# Cap front (-hl) and rear (+hl) faces
+	var f_c := Vector3(0.0, 0.0, -hl)
+	var b_c := Vector3(0.0, 0.0, hl)
+	var rf: Array = rings[0]
+	var rb: Array = rings[rings.size() - 1]
+	for k in range(n):
+		var kn: int = (k + 1) % n
+		st.add_vertex(rf[kn] as Vector3)
+		st.add_vertex(f_c)
+		st.add_vertex(rf[k] as Vector3)
+		st.add_vertex(rb[k] as Vector3)
+		st.add_vertex(b_c)
+		st.add_vertex(rb[kn] as Vector3)
+
+	st.generate_normals()
+	var mesh: ArrayMesh = st.commit()
+	_mesh_cache[key] = mesh
+	return mesh
+
+
 static func build_beveled_fairing(width: float, height: float, length: float, bevel: float = 0.018) -> ArrayMesh:
 	var key: String = "fairing_%.3f_%.3f_%.3f_%.3f" % [width, height, length, bevel]
 	if _mesh_cache.has(key):

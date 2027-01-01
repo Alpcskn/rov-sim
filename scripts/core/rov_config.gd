@@ -13,12 +13,18 @@ const THRUSTER_LIBRARY: Dictionary = {
 	"T200": {"fwd_kgf": 5.25, "rev_kgf": 4.10, "max_a": 24.0, "exit_vel": 4.6, "mass_kg": 0.344, "vol_l": 0.184},
 	"T500": {"fwd_kgf": 16.10, "rev_kgf": 12.20, "max_a": 48.0, "exit_vel": 6.4, "mass_kg": 0.945, "vol_l": 0.430},
 	"M100": {"fwd_kgf": 2.35, "rev_kgf": 1.85, "max_a": 12.0, "exit_vel": 3.5, "mass_kg": 0.165, "vol_l": 0.090},
-	"MITRAS": {"fwd_kgf": 6.20, "rev_kgf": 4.80, "max_a": 28.0, "exit_vel": 4.9, "mass_kg": 0.540, "vol_l": 0.235},
-	"UTRAS": {"fwd_kgf": 5.60, "rev_kgf": 4.40, "max_a": 26.0, "exit_vel": 4.7, "mass_kg": 0.460, "vol_l": 0.215},
+	"M200": {"fwd_kgf": 4.10, "rev_kgf": 3.10, "max_a": 18.0, "exit_vel": 3.9, "mass_kg": 0.310, "vol_l": 0.165},
+	# Simulated reverse ratings retain the previous reverse/forward ratios.
+	# Exit speed scales with sqrt(thrust) for each fixed nozzle area.
+	# Retain the compact pod mass/displacement used in the stock chassis trim.
+	"MITRAS": {"fwd_kgf": 3.00, "rev_kgf": 2.32, "max_a": 16.0, "exit_vel": 3.41, "mass_kg": 0.344, "vol_l": 0.184},
+	"UTRAS": {"fwd_kgf": 11.00, "rev_kgf": 8.64, "max_a": 36.0, "exit_vel": 6.59, "mass_kg": 0.460, "vol_l": 0.215},
 }
 
-var design_name: String = "KOBRA-6 Taktik ROV (6x T200)"
+var design_name: String = "KOBRA-6 Taktik ROV (6× MITRAS)"
 var variant_id: String = "bluerov2_std"
+# Older garage designs still have the original two-pod tail and four tunnels.
+var akin_quad: bool = false
 var chassis_type: String = "open_frame" # open_frame | heavy_work | torpedo | catamaran | micro_sphere | cad
 var cad_file_path: String = ""
 var unit_scale: float = -1.0 # -1.0 = Auto (mm/cm/m), > 0.0 = manual factor
@@ -33,8 +39,17 @@ var cad_optimization: Dictionary = {
 	"hide_enclosed_internals": true,
 	"transparent_acrylic_tube": false,
 	"simplified_collider": true,
+	"replace_thrusters_with_glb": true,
+	"replace_enclosure_with_glb": true,
+	"enable_pbr_materials": true,
+	"paint_hull_override": false,
+	"hull_pbr_finish": "auto",
+	"part_pbr_overrides": {},
 	"part_overrides": {},
 }
+var cad_enclosures: Array[Dictionary] = []
+var custom_design_path: String = ""
+var saved_timestamp: int = 0
 var thruster_clusters: Array[Dictionary] = []
 var ardusub_software: Dictionary = {
 	"mixer_mode": "auto_rpi", # "auto_rpi" | "custom_ardusub"
@@ -82,8 +97,9 @@ var has_sonar: bool = false
 var has_dvl: bool = false
 
 var use_modular_hydrostatics: bool = true
+var manual_hydrostatic_override: bool = false
 var auto_balance_on_equip: bool = false
-var tether_type: String = "neutral" # "neutral" | "floating_yellow" | "armored_heavy"
+var tether_type: String = "neutral" # See TetherSim.CABLES
 var enclosure: Dictionary = {
 	"id": "acrylic_4in",
 	"label": "4\" Akrilik Tüp (100 m | BlueROV2 Std)",
@@ -133,6 +149,7 @@ var _solved_signature: Dictionary = {}
 var battery_capacity_ah: float = 18.0
 var battery_voltage_nominal: float = 14.8
 var tether_enabled: bool = true
+var custom_tether_length_m: float = 0.0 # 0.0 = default, >0 = explicit length in meters
 
 # Live Tunable ArduSub PID Gains
 var pid_gains: Dictionary = {
@@ -161,7 +178,7 @@ static func create_default() -> ROVConfig:
 
 static func create_bluerov2_standard() -> ROVConfig:
 	var cfg := ROVConfig.new()
-	cfg.design_name = "KOBRA-6 Taktik ROV (6x T200)"
+	cfg.design_name = "KOBRA-6 Taktik ROV (6× MITRAS)"
 	cfg.variant_id = "bluerov2_std"
 	cfg.chassis_type = "open_frame"
 	cfg.hull_color = Color(0.76, 0.11, 0.14, 1.0)
@@ -181,7 +198,7 @@ static func create_bluerov2_standard() -> ROVConfig:
 	cfg.crush_depth_m = 100.0
 	cfg.battery_capacity_ah = 18.0
 	cfg.battery_voltage_nominal = 14.8
-	cfg.apply_preset_vectored_6dof(cfg.hull_size_hint)
+	cfg.apply_preset_vectored_6dof(cfg.hull_size_hint, "MITRAS")
 	cfg.cameras = [
 		{
 			"name": "HD Gimbal Optik Kamera",
@@ -220,7 +237,7 @@ static func create_bluerov2_standard() -> ROVConfig:
 
 static func create_bluerov2_heavy() -> ROVConfig:
 	var cfg := ROVConfig.new()
-	cfg.design_name = "ANAKONDA-8 Ağır İş ROV (8x T200)"
+	cfg.design_name = "ANAKONDA-8 Ağır İş ROV (8× MITRAS)"
 	cfg.variant_id = "bluerov2_heavy"
 	cfg.chassis_type = "heavy_work"
 	cfg.hull_color = Color(0.14, 0.16, 0.15, 1.0)
@@ -240,7 +257,11 @@ static func create_bluerov2_heavy() -> ROVConfig:
 	cfg.crush_depth_m = 150.0
 	cfg.battery_capacity_ah = 22.0
 	cfg.battery_voltage_nominal = 14.8
-	cfg.apply_preset_heavy_8dof(cfg.hull_size_hint)
+	cfg.apply_preset_heavy_8dof(cfg.hull_size_hint, "MITRAS")
+	# Retain attitude authority with a heavy arm on the smaller jets.
+	cfg.pid_gains["att_p"] = 2.85
+	cfg.pid_gains["att_i"] = 3.45
+	cfg.pid_gains["att_d"] = 0.63
 	cfg.cameras = [
 		{
 			"name": "HD Gimbal Optik Kamera",
@@ -279,7 +300,7 @@ static func create_bluerov2_heavy() -> ROVConfig:
 
 static func create_torpedo_auv() -> ROVConfig:
 	var cfg := ROVConfig.new()
-	cfg.design_name = "ENGİN-X Torpido Hibrit AUV/ROV"
+	cfg.design_name = "ENGİN-X Torpido Hibrit (6× MITRAS)"
 	cfg.variant_id = "torpedo_hybrid"
 	cfg.chassis_type = "torpedo"
 	cfg.hull_color = Color(0.10, 0.12, 0.11, 1.0)
@@ -301,12 +322,12 @@ static func create_torpedo_auv() -> ROVConfig:
 	cfg.battery_capacity_ah = 20.0
 	cfg.battery_voltage_nominal = 14.8
 	cfg.thrusters = [
-		make_thruster("M1 Kıç-Sağ Ana İtki", Vector3(0.115, 0.0, 0.34), Vector3(0.0, 0.0, 0.0), 5.25, 4.10, 24.0, false, 1, "T200"),
-		make_thruster("M2 Kıç-Sol Ana İtki", Vector3(-0.115, 0.0, 0.34), Vector3(0.0, 0.0, 0.0), 5.25, 4.10, 24.0, false, -1, "T200"),
-		make_thruster("M3 Burun Yanal Tünel", Vector3(0.0, 0.0, -0.24), Vector3(0.0, -90.0, 0.0), 3.7, 3.2, 16.0, false, 1, "T200"),
-		make_thruster("M4 Kıç Yanal Tünel", Vector3(0.0, 0.0, 0.22), Vector3(0.0, -90.0, 0.0), 3.7, 3.2, 16.0, false, -1, "T200"),
-		make_thruster("M5 Ön Dikey Tünel", Vector3(0.0, 0.01, -0.18), Vector3(90.0, 0.0, 0.0), 4.2, 3.6, 18.0, false, 1, "T200"),
-		make_thruster("M6 Arka Dikey Tünel", Vector3(0.0, 0.01, 0.16), Vector3(90.0, 0.0, 0.0), 4.2, 3.6, 18.0, false, -1, "T200"),
+		make_thruster_from_preset("M1 Kıç-Sağ Ana İtki", Vector3(0.115, 0.0, 0.34), Vector3(0.0, 0.0, 0.0), "MITRAS", 1),
+		make_thruster_from_preset("M2 Kıç-Sol Ana İtki", Vector3(-0.115, 0.0, 0.34), Vector3(0.0, 0.0, 0.0), "MITRAS", -1),
+		make_thruster_from_preset("M3 Burun Yanal Tünel", Vector3(0.0, 0.0, -0.24), Vector3(0.0, -90.0, 0.0), "MITRAS", 1),
+		make_thruster_from_preset("M4 Kıç Yanal Tünel", Vector3(0.0, 0.0, 0.22), Vector3(0.0, -90.0, 0.0), "MITRAS", -1),
+		make_thruster_from_preset("M5 Ön Dikey Tünel", Vector3(0.0, 0.01, -0.18), Vector3(90.0, 0.0, 0.0), "MITRAS", 1),
+		make_thruster_from_preset("M6 Arka Dikey Tünel", Vector3(0.0, 0.01, 0.16), Vector3(90.0, 0.0, 0.0), "MITRAS", -1),
 	]
 	cfg.cameras = [{"name": "Burun Optik Kubbe", "position": [0.0, 0.0, -0.42], "tilt_deg": -2.0, "fov": 100.0}]
 	cfg.lights = [
@@ -323,7 +344,7 @@ static func create_torpedo_auv() -> ROVConfig:
 
 static func create_twin_catamaran() -> ROVConfig:
 	var cfg := ROVConfig.new()
-	cfg.design_name = "GOLYAT-8 Çift Gövde İş Sınıfı (8x T500)"
+	cfg.design_name = "GOLYAT-8 Çift Gövde İş Sınıfı (8× UTRAS)"
 	cfg.variant_id = "goliath_catamaran"
 	cfg.chassis_type = "catamaran"
 	cfg.hull_color = Color(0.72, 0.10, 0.12, 1.0)
@@ -343,7 +364,7 @@ static func create_twin_catamaran() -> ROVConfig:
 	cfg.crush_depth_m = 300.0
 	cfg.battery_capacity_ah = 40.0
 	cfg.battery_voltage_nominal = 22.2 # 6S Industrial LiPo
-	cfg.apply_preset_heavy_8dof(cfg.hull_size_hint, "T500")
+	cfg.apply_preset_heavy_8dof(cfg.hull_size_hint, "UTRAS")
 	cfg.cameras = [{"name": "Merkez Köprü HD Kamera", "position": [0.0, 0.02, -0.26], "tilt_deg": -6.0, "fov": 96.0}]
 	cfg.lights = [
 		{"name": "Sol Flood LED", "position": [-0.21, 0.08, -0.32], "rotation_deg": [-8.0, 8.0, 0.0], "lumens": 3000.0, "range": 34.0, "angle_deg": 52.0, "enabled": true},
@@ -394,7 +415,34 @@ static func create_micro_observer() -> ROVConfig:
 	return cfg
 
 
+# Independent design IDs, shared hardpoints and hydrostatic templates.
+const EXPEDITION = {
+	"piko4": ["micro_observer", "PİKO-4 Kafes", Color("ff681c")],
+	"marti6": ["bluerov2_std", "MARTI-6 Kıyı", Color("deebeb")],
+	"akin6": ["torpedo_hybrid", "AKIN-6 Sprint", Color("ffc51a")],
+	"atlas8": ["goliath_catamaran", "ATLAS-8 Derin Su", Color("119d9b")],
+}
+
+static func platform_for(id: String) -> String:
+	return str(EXPEDITION[id][0]) if EXPEDITION.has(id) else id
+
+func platform_id() -> String:
+	return platform_for(variant_id)
+
 static func create_by_variant(variant: String) -> ROVConfig:
+	if EXPEDITION.has(variant):
+		var cfg := create_by_variant(platform_for(variant))
+		cfg.variant_id = variant
+		cfg.design_name = EXPEDITION[variant][1]
+		cfg.hull_color = EXPEDITION[variant][2]
+		if variant == "akin6":
+			cfg._fit_akin_quad()
+		elif variant == "atlas8":
+			cfg.enclosure = HydrostaticAssemblySolver.build_default_enclosure(variant)
+			cfg.foam_blocks = HydrostaticAssemblySolver.build_default_foam_blocks(variant, cfg.hull_size_hint)
+			cfg.crush_depth_m = 400.0
+		cfg.sync_assembly_hydrostatics()
+		return cfg
 	match variant:
 		"bluerov2_heavy":
 			return create_bluerov2_heavy()
@@ -406,6 +454,32 @@ static func create_by_variant(variant: String) -> ROVConfig:
 			return create_micro_observer()
 		_:
 			return create_bluerov2_standard()
+
+
+func _fit_akin_quad() -> void:
+	akin_quad = true
+	# High-discharge 4S pack for the four simultaneous main loads.
+	battery["internal_resistance_ohm"] = 0.008
+	battery["current_limit_a"] = 200.0
+	# The single MITRAS depth jet has less braking authority at cruise speed.
+	pid_gains["depth_d"] = 1.45
+	pid_gains["depth_p"] = 1.2
+	pid_gains["depth_i"] = 0.30
+	# Offset the heavier tail without adding external foam or covering either bow well.
+	ballast_weights = [
+		HydrostaticAssemblySolver.make_ballast_weight("w_kf", "Karina-Ön 1616g", Vector3(0, -0.063, -0.1815), 1.616),
+		HydrostaticAssemblySolver.make_ballast_weight("w_km", "Karina-Orta 665g", Vector3(0, -0.102, -0.056), 0.665),
+		HydrostaticAssemblySolver.make_ballast_weight("w_ka", "Karina-Arka 400g", Vector3(0, -0.102, 0.115), 0.40),
+	]
+	# Coordinates match the six rotor mounts in tools/blender/kesif/build.py.
+	thrusters = [
+		make_thruster_from_preset("M1 Kıç Üst Sağ", Vector3(0.129, 0.075, 0.390), Vector3.ZERO, "UTRAS", 1),
+		make_thruster_from_preset("M2 Kıç Üst Sol", Vector3(-0.129, 0.075, 0.390), Vector3.ZERO, "UTRAS", -1),
+		make_thruster_from_preset("M3 Kıç Alt Sağ", Vector3(0.129, -0.075, 0.390), Vector3.ZERO, "UTRAS", -1),
+		make_thruster_from_preset("M4 Kıç Alt Sol", Vector3(-0.129, -0.075, 0.390), Vector3.ZERO, "UTRAS", 1),
+		make_thruster_from_preset("M5 Burun Yön", Vector3(0.0, 0.0, -0.206), Vector3(0, -90, 0), "MITRAS", 1),
+		make_thruster_from_preset("M6 Burun Derinlik", Vector3(0.0, 0.0, -0.102), Vector3(90, 0, 0), "MITRAS", -1),
+	]
 
 
 func duplicate_config() -> ROVConfig:
@@ -533,6 +607,8 @@ static func tool_enum_to_key(tool_enum: int) -> String:
 
 static func tool_key_to_enum(key: String) -> int:
 	match key:
+		"none":
+			return ROVToolManager.ToolType.GRIPPER
 		"lift_bag":
 			return ROVToolManager.ToolType.LIFT_BAG
 		"rope_cutter":
@@ -541,8 +617,44 @@ static func tool_key_to_enum(key: String) -> int:
 			return ROVToolManager.ToolType.CLEANING_BRUSH
 		"thermal_probe":
 			return ROVToolManager.ToolType.THERMAL_PROBE
+		"newton", "heavy_arm_5dof":
+			return ROVToolManager.ToolType.GRIPPER
 		_:
 			return ROVToolManager.ToolType.GRIPPER
+
+
+static func get_front_tool_display_name(tool_key: String) -> String:
+	match tool_key:
+		"none":
+			return "Takılı Değil"
+		"newton":
+			return "Newton Kıskaç"
+		"rope_cutter":
+			return "Halat / Ağ Kesici"
+		"cleaning_brush":
+			return "Temizleme Fırçası"
+		"lift_bag":
+			return "Kaldırma Balonu (+22 kgf)"
+		"thermal_probe":
+			return "Sıcaklık / Radyasyon Probu"
+		"heavy_arm_5dof":
+			return "5-Eksen Ağır Kol"
+		_:
+			return "Takılı Değil"
+
+
+static func get_kit_display_name(kit_id: String) -> String:
+	match kit_id:
+		"bare_2led":
+			return "Çıplak Şasi (2 LED)"
+		"inspection_kit":
+			return "İnceleme Kiti (4 LED + Lazer + Altimetre)"
+		"full_offshore_kit":
+			return "Tam Offshore Kiti (Sonar + DVL + Kıskaç)"
+		"custom":
+			return "Özel Yapılandırma"
+		_:
+			return "Özel Yapılandırma"
 
 
 func get_front_tool_id() -> String:
@@ -565,6 +677,14 @@ func set_front_tool(tool_key: String) -> void:
 	sync_legacy_accessory_flags()
 
 
+func set_front_tool_enabled(enabled: bool) -> void:
+	if enabled:
+		if get_front_tool_id() == "none":
+			set_front_tool("newton")
+	else:
+		set_front_tool("none")
+
+
 func sync_legacy_accessory_flags() -> void:
 	var ft: String = str(accessories.get("front_tool", ""))
 	var gt: String = str(accessories.get("gripper_type", "none"))
@@ -576,7 +696,9 @@ func sync_legacy_accessory_flags() -> void:
 		ft = gt
 		accessories["front_tool"] = ft
 	elif ft != "none" and gt == "none":
-		accessories["gripper_type"] = "heavy_arm_5dof" if ft == "heavy_arm_5dof" else "newton"
+		# Respect explicit disable (never overwrite "none" back to "newton")
+		ft = "none"
+		accessories["front_tool"] = "none"
 	elif ft == "heavy_arm_5dof":
 		accessories["gripper_type"] = "heavy_arm_5dof"
 	has_gripper = (ft != "none")
@@ -607,14 +729,99 @@ func get_enclosure_max_leak_kg(rho_override: float = -1.0) -> float:
 	return maxf(0.25, inner_l * 0.001 * rho)
 
 
-func apply_equipment_kit(kit_id: String) -> void:
+func _build_kit_lights(kit_id: String, hx: float, hy: float, hz: float) -> Array[Dictionary]:
+	var base_lum: float = 1800.0
+	var base_rng: float = 26.0
+	var base_ang: float = 48.0
+	var lx: float = hx * 0.68
+	var ly: float = hy * 0.39
+	var lz: float = -hz * 0.96
+	var l_pitch: float = -6.0
+	var l_yaw: float = 6.0
+	match platform_id():
+		"bluerov2_heavy":
+			base_lum = 1800.0; base_rng = 28.0; base_ang = 48.0; l_yaw = 5.0
+		"torpedo_hybrid":
+			base_lum = 2000.0; base_rng = 30.0; base_ang = 42.0
+			lx = 0.07; ly = 0.04; lz = -0.36; l_pitch = -4.0; l_yaw = 4.0
+		"goliath_catamaran":
+			base_lum = 3000.0; base_rng = 34.0; base_ang = 52.0
+			lx = 0.21; ly = 0.08; lz = -0.32; l_pitch = -8.0; l_yaw = 8.0
+		"micro_observer":
+			base_lum = 1200.0; base_rng = 20.0; base_ang = 52.0
+			lx = 0.08; ly = 0.04; lz = -0.11; l_pitch = -5.0; l_yaw = 8.0
+
+	match kit_id:
+		"inspection_kit":
+			return [
+				{"name": "Ön-Sol LED", "position": [-lx, ly, lz], "rotation_deg": [l_pitch, l_yaw, 0.0], "lumens": base_lum, "range": base_rng, "angle_deg": base_ang, "enabled": true},
+				{"name": "Ön-Sağ LED", "position": [lx, ly, lz], "rotation_deg": [l_pitch, -l_yaw, 0.0], "lumens": base_lum, "range": base_rng, "angle_deg": base_ang, "enabled": true},
+				{"name": "Alt-Sol LED", "position": [-hx * 0.52, -hy * 0.78, -0.04], "rotation_deg": [-85.0, 0.0, 0.0], "lumens": base_lum, "range": maxf(18.0, base_rng - 4.0), "angle_deg": 56.0, "enabled": true},
+				{"name": "Alt-Sağ LED", "position": [hx * 0.52, -hy * 0.78, -0.04], "rotation_deg": [-85.0, 0.0, 0.0], "lumens": base_lum, "range": maxf(18.0, base_rng - 4.0), "angle_deg": 56.0, "enabled": true},
+			]
+		"full_offshore_kit":
+			return [
+				{"name": "Ön-Sol LED", "position": [-lx, ly, lz], "rotation_deg": [l_pitch, l_yaw, 0.0], "lumens": base_lum, "range": base_rng, "angle_deg": base_ang, "enabled": true},
+				{"name": "Ön-Sağ LED", "position": [lx, ly, lz], "rotation_deg": [l_pitch, -l_yaw, 0.0], "lumens": base_lum, "range": base_rng, "angle_deg": base_ang, "enabled": true},
+				{"name": "Yan-Sol LED", "position": [-hx * 0.92, hy * 0.36, -hz * 0.88], "rotation_deg": [-8.0, 14.0, 0.0], "lumens": base_lum, "range": base_rng, "angle_deg": maxf(base_ang, 50.0), "enabled": true},
+				{"name": "Yan-Sağ LED", "position": [hx * 0.92, hy * 0.36, -hz * 0.88], "rotation_deg": [-8.0, -14.0, 0.0], "lumens": base_lum, "range": base_rng, "angle_deg": maxf(base_ang, 50.0), "enabled": true},
+			]
+		_:
+			return [
+				{"name": "Sol Lumen LED", "position": [-lx, ly, lz], "rotation_deg": [l_pitch, l_yaw, 0.0], "lumens": base_lum, "range": base_rng, "angle_deg": base_ang, "enabled": true},
+				{"name": "Sağ Lumen LED", "position": [lx, ly, lz], "rotation_deg": [l_pitch, -l_yaw, 0.0], "lumens": base_lum, "range": base_rng, "angle_deg": base_ang, "enabled": true},
+			]
+
+
+# The vehicle design owns its mounts. No separate profile or global layout.
+func apply_mount_layout(records: Dictionary) -> void:
+	var old: Dictionary = accessories.get("mount_layout", {})
+	for id in ["lasers", "sonar", "altimeter"]:
+		if records.has(id) or old.has(id):
+			accessories["has_" + id] = records.has(id)
+	if records.has("camera"):
+		var cam: Dictionary = records.camera
+		accessories["aux_camera"] = {
+			"enabled":true, "preset":"custom", "fov":accessories.get("aux_camera", {}).get("fov",92.0),
+			"position":cam.position.duplicate(), "rotation_deg":cam.rotation_deg.duplicate()
+		}
+	elif old.has("camera"):
+		accessories["aux_camera"] = {"enabled":false}
+	var extra := {}
+	for i in range(2,lights.size()):
+		var ld := lights[i]
+		var key := str(ld.get("mount_id","led_%d" % (i-2)))
+		if not old.has(key):
+			ld["mount_id"] = key
+			extra[key] = ld
+	lights.resize(mini(2, lights.size()))
+	for i in 4:
+		var key := "led_%d" % i
+		if records.has(key):
+			var rec: Dictionary = records[key]
+			lights.append({"mount_id":key,"name":"Ek LED %d" % (i+1),"enabled":true,
+				"position":rec.position.duplicate(),"rotation_deg":rec.rotation_deg.duplicate(),
+				"lumens":1350.0,"range":22.0,"angle_deg":48.0})
+		elif extra.has(key):
+			lights.append(extra[key])
+	if records.is_empty():
+		accessories.erase("mount_layout")
+	else:
+		accessories["mount_layout"] = records.duplicate(true)
+	sync_legacy_accessory_flags()
+
+
+func apply_equipment_kit(kit_id: String, defer_balance: bool = false) -> void:
+	if accessories.get("mount_layout",{}).has("camera"):
+		accessories.erase("aux_camera")
+	accessories.erase("mount_layout")
 	var aux_cfg: Dictionary = (accessories.get("aux_camera", {}) as Dictionary).duplicate(true)
 	if aux_cfg.is_empty():
 		aux_cfg = {
 			"enabled": false, "preset": "downward",
 			"position": [0.0, -0.108, -0.02], "rotation_deg": [-90.0, 0.0, 0.0], "fov": 92.0,
 		}
-	var is_micro: bool = (variant_id == "micro_observer")
+	var is_micro: bool = (platform_id() == "micro_observer")
 	var hx: float = maxf(0.08, hull_size_hint.x * 0.5)
 	var hy: float = maxf(0.06, hull_size_hint.y * 0.5)
 	var hz: float = maxf(0.11, hull_size_hint.z * 0.5)
@@ -632,13 +839,7 @@ func apply_equipment_kit(kit_id: String) -> void:
 			aux_cfg["preset"] = "downward"
 			aux_cfg["position"] = [0.0, -hy * 0.85, -0.02]
 			aux_cfg["rotation_deg"] = [-90.0, 0.0, 0.0]
-			if lights.size() < 4:
-				lights = [
-					{"name": "Ön-Sol LED", "position": [-hx * 0.68, hy * 0.39, -hz * 0.96], "rotation_deg": [-6.0, 6.0, 0.0], "lumens": 1800.0, "range": 26.0, "angle_deg": 48.0, "enabled": true},
-					{"name": "Ön-Sağ LED", "position": [hx * 0.68, hy * 0.39, -hz * 0.96], "rotation_deg": [-6.0, -6.0, 0.0], "lumens": 1800.0, "range": 26.0, "angle_deg": 48.0, "enabled": true},
-					{"name": "Alt-Sol LED", "position": [-hx * 0.52, -hy * 0.78, -0.04], "rotation_deg": [-85.0, 0.0, 0.0], "lumens": 1800.0, "range": 22.0, "angle_deg": 56.0, "enabled": true},
-					{"name": "Alt-Sağ LED", "position": [hx * 0.52, -hy * 0.78, -0.04], "rotation_deg": [-85.0, 0.0, 0.0], "lumens": 1800.0, "range": 22.0, "angle_deg": 56.0, "enabled": true},
-				]
+			lights = _build_kit_lights("inspection_kit", hx, hy, hz)
 		"full_offshore_kit":
 			var ft_k: String = "newton" if not is_micro else "none"
 			accessories["gripper_type"] = ft_k
@@ -652,13 +853,7 @@ func apply_equipment_kit(kit_id: String) -> void:
 			aux_cfg["preset"] = "rear_tether"
 			aux_cfg["position"] = [0.0, hy * 0.32, hz * 0.98]
 			aux_cfg["rotation_deg"] = [-12.0, 180.0, 0.0]
-			if lights.size() < 4:
-				lights = [
-					{"name": "Ön-Sol LED", "position": [-hx * 0.68, hy * 0.39, -hz * 0.96], "rotation_deg": [-6.0, 6.0, 0.0], "lumens": 1800.0, "range": 26.0, "angle_deg": 48.0, "enabled": true},
-					{"name": "Ön-Sağ LED", "position": [hx * 0.68, hy * 0.39, -hz * 0.96], "rotation_deg": [-6.0, -6.0, 0.0], "lumens": 1800.0, "range": 26.0, "angle_deg": 48.0, "enabled": true},
-					{"name": "Yan-Sol LED", "position": [-hx * 0.92, hy * 0.36, -hz * 0.88], "rotation_deg": [-8.0, 14.0, 0.0], "lumens": 1800.0, "range": 26.0, "angle_deg": 50.0, "enabled": true},
-					{"name": "Yan-Sağ LED", "position": [hx * 0.92, hy * 0.36, -hz * 0.88], "rotation_deg": [-8.0, -14.0, 0.0], "lumens": 1800.0, "range": 26.0, "angle_deg": 50.0, "enabled": true},
-				]
+			lights = _build_kit_lights("full_offshore_kit", hx, hy, hz)
 		_: # "bare_2led" default bare chassis + 2 front LEDs
 			accessories["gripper_type"] = "none"
 			accessories["front_tool"] = "none"
@@ -668,18 +863,19 @@ func apply_equipment_kit(kit_id: String) -> void:
 			accessories["has_lasers"] = false
 			accessories["extra_battery"] = false
 			aux_cfg["enabled"] = false
-			if lights.size() > 2:
-				lights = lights.slice(0, 2)
+			lights = _build_kit_lights("bare_2led", hx, hy, hz)
 	accessories["aux_camera"] = aux_cfg
 	sync_legacy_accessory_flags()
-	if use_modular_hydrostatics:
-		if auto_balance_on_equip:
+	if use_modular_hydrostatics and not manual_hydrostatic_override:
+		if auto_balance_on_equip and not defer_balance:
 			HydrostaticAssemblySolver.auto_balance_config(self, 0.16, water_density)
 		else:
 			sync_assembly_hydrostatics()
 
 
 func get_equipment_kit_id() -> String:
+	if not accessories.get("mount_layout",{}).is_empty():
+		return "custom"
 	if has_sonar and has_dvl and has_lasers():
 		return "full_offshore_kit"
 	if has_altimeter() and has_lasers() and not has_sonar and not has_dvl:
@@ -690,6 +886,8 @@ func get_equipment_kit_id() -> String:
 
 
 func has_manual_hydrostatic_override() -> bool:
+	if manual_hydrostatic_override:
+		return true
 	if _solved_signature.is_empty():
 		return false
 	if absf(dry_mass_kg - float(_solved_signature.get("dry_mass_kg", dry_mass_kg))) > 0.02:
@@ -734,12 +932,32 @@ func sync_assembly_hydrostatics(water_density_override: float = -1.0) -> Diction
 
 func estimate_mass_budget_from_components() -> Dictionary:
 	## Computes realistic BOM mass & buoyancy CoG/CoB from chassis + placed thrusters/cameras/lights.
-	var base_hull_mass: float = maxf(2.0, hull_size_hint.x * hull_size_hint.y * hull_size_hint.z * 200.0)
-	var base_hull_vol_l: float = maxf(2.0, hull_size_hint.x * hull_size_hint.y * hull_size_hint.z * 265.0)
+	var sx: float = hull_size_hint.x
+	var sy: float = hull_size_hint.y
+	var sz: float = hull_size_hint.z
+	var bom_warning: String = ""
+	var max_dim: float = maxf(sx, maxf(sy, sz))
+	if not is_finite(sx) or not is_finite(sy) or not is_finite(sz) or sx <= 0.01 or sy <= 0.01 or sz <= 0.01:
+		bom_warning = "Geçersiz gövde boyutları tespit edildi (%.2f×%.2f×%.2f m) — güvenlik sınırları uygulandı." % [sx, sy, sz]
+		push_warning("ROVConfig BOM: " + bom_warning)
+		sx = clampf(sx if is_finite(sx) else 0.34, 0.10, 3.0)
+		sy = clampf(sy if is_finite(sy) else 0.25, 0.08, 3.0)
+		sz = clampf(sz if is_finite(sz) else 0.46, 0.12, 3.0)
+	elif max_dim > 3.0:
+		bom_warning = "Şüpheli gövde boyutu (max %.2f m > 3.0 m)! Birim ölçeğini (mm/cm/m) kontrol edin." % max_dim
+		push_warning("ROVConfig BOM: " + bom_warning)
+		sx = clampf(sx, 0.10, 3.0)
+		sy = clampf(sy, 0.08, 3.0)
+		sz = clampf(sz, 0.12, 3.0)
+	var hull_vol_m3: float = sx * sy * sz
+	if not is_finite(hull_vol_m3) or hull_vol_m3 <= 0.0:
+		hull_vol_m3 = 0.02
+	var base_hull_mass: float = maxf(2.0, hull_vol_m3 * 200.0)
+	var base_hull_vol_l: float = maxf(2.0, hull_vol_m3 * 265.0)
 	var total_m: float = base_hull_mass
 	var total_vol: float = base_hull_vol_l
-	var cog_num: Vector3 = Vector3(0.0, -hull_size_hint.y * 0.19, 0.0) * base_hull_mass
-	var cob_num: Vector3 = Vector3(0.0, hull_size_hint.y * 0.21, 0.0) * base_hull_vol_l
+	var cog_num: Vector3 = Vector3(0.0, -sy * 0.19, 0.0) * base_hull_mass
+	var cob_num: Vector3 = Vector3(0.0, sy * 0.21, 0.0) * base_hull_vol_l
 
 	for t in thrusters:
 		var mdl: String = str(t.get("model", "T200"))
@@ -769,7 +987,7 @@ func estimate_mass_budget_from_components() -> Dictionary:
 		cob_num += p * 0.08
 
 	if has_gripper:
-		var gp := Vector3(0.0, -hull_size_hint.y * 0.30, -hull_size_hint.z * 0.45)
+		var gp := Vector3(0.0, -sy * 0.30, -sz * 0.45)
 		total_m += 0.36
 		total_vol += 0.18
 		cog_num += gp * 0.36
@@ -780,13 +998,15 @@ func estimate_mass_budget_from_components() -> Dictionary:
 	if total_vol < target_vol:
 		var extra_foam: float = target_vol - total_vol
 		total_vol += extra_foam
-		cob_num += Vector3(0.0, hull_size_hint.y * 0.36, 0.0) * extra_foam
+		cob_num += Vector3(0.0, sy * 0.36, 0.0) * extra_foam
 
 	return {
 		"dry_mass_kg": snappedf(total_m, 0.05),
 		"displaced_volume_liters": snappedf(total_vol, 0.05),
 		"cog_offset": cog_num / maxf(0.1, total_m),
 		"cob_offset": cob_num / maxf(0.1, total_vol),
+		"sanity_ok": bom_warning.is_empty(),
+		"warning": bom_warning,
 	}
 
 
@@ -969,12 +1189,24 @@ func to_dict() -> Dictionary:
 				cpy[k] = cl[k]
 		clean_clusters.append(cpy)
 
+	var clean_enclosures: Array[Dictionary] = []
+	for enc in cad_enclosures:
+		var ecpy: Dictionary = {}
+		for ek in enc.keys():
+			if not (enc[ek] is AABB):
+				ecpy[ek] = enc[ek]
+		clean_enclosures.append(ecpy)
+
 	return {
 		"format": "rovlab_v3",
+		"motor_catalog": 2,
 		"design_name": design_name,
 		"variant_id": variant_id,
+		"akin_quad": akin_quad,
 		"chassis_type": chassis_type,
 		"cad_file_path": cad_file_path,
+		"custom_design_path": custom_design_path,
+		"saved_timestamp": saved_timestamp,
 		"unit_scale": unit_scale,
 		"detected_unit_scale": detected_unit_scale,
 		"z_up_to_y_up": z_up_to_y_up,
@@ -984,6 +1216,7 @@ func to_dict() -> Dictionary:
 			"up_axis": cad_up_axis,
 		},
 		"cad_optimization": cad_optimization.duplicate(true),
+		"cad_enclosures": clean_enclosures,
 		"thruster_clusters": clean_clusters,
 		"ardusub_software": ardusub_software.duplicate(true),
 		"hull_color": [hull_color.r, hull_color.g, hull_color.b, hull_color.a],
@@ -1009,6 +1242,7 @@ func to_dict() -> Dictionary:
 		"has_sonar": has_sonar,
 		"has_dvl": has_dvl,
 		"use_modular_hydrostatics": use_modular_hydrostatics,
+		"manual_hydrostatic_override": manual_hydrostatic_override,
 		"auto_balance_on_equip": auto_balance_on_equip,
 		"tether_type": tether_type,
 		"enclosure": enclosure.duplicate(true),
@@ -1023,6 +1257,7 @@ func to_dict() -> Dictionary:
 		"battery_capacity_ah": battery_capacity_ah,
 		"battery_voltage_nominal": battery_voltage_nominal,
 		"tether_enabled": tether_enabled,
+		"custom_tether_length_m": custom_tether_length_m,
 		"pid_gains": pid_gains.duplicate(true),
 		"thrusters": thrusters.duplicate(true),
 		"cameras": cameras.duplicate(true),
@@ -1047,12 +1282,76 @@ static func _arr_to_col(v: Variant, fallback: Color) -> Color:
 	return fallback
 
 
+# Only recognize complete legacy factory layouts. Never replace a user-positioned
+# motor, custom thrust value or CAD design with a different hardware family.
+func _upgrade_stock_motors() -> void:
+	var platform := platform_id()
+	if not cad_file_path.is_empty() or manual_hydrostatic_override or akin_quad:
+		return
+	if platform not in ["bluerov2_std","bluerov2_heavy","torpedo_hybrid","goliath_catamaran"]:
+		return
+	var stock := create_by_variant(platform)
+	if stock.thrusters.size() != thrusters.size():
+		return
+	var old_model := "T500" if platform == "goliath_catamaran" else "T200"
+	for i in thrusters.size():
+		var t := thrusters[i]
+		var ref := stock.thrusters[i]
+		if t.get("model") != old_model or t.get("name") != ref["name"]:
+			return
+		if not get_thruster_pos_local(t).is_equal_approx(get_thruster_pos_local(ref)) or not get_thruster_force_dir_local(t).is_equal_approx(get_thruster_force_dir_local(ref)):
+			return
+		var expected := [16.1,12.2,48.0] if old_model == "T500" else [5.25,4.10,24.0]
+		if platform == "torpedo_hybrid" and i>=2:
+			expected = [3.7,3.2,16.0] if i<4 else [4.2,3.6,18.0]
+		if not _matches_motor_rating(t, expected):
+			return
+	for i in thrusters.size():
+		_apply_motor_rating(thrusters[i], stock.thrusters[i]["model"])
+	if design_name.ends_with("x "+old_model+")"):
+		design_name = stock.design_name
+	if old_model != "T500":
+		return
+	battery["current_limit_a"] = stock.battery["current_limit_a"]
+	var original := [800,1000,850,800,1000,850]
+	if ballast_weights.size() != original.size():
+		return
+	for i in original.size():
+		var w := ballast_weights[i]
+		var ref := stock.ballast_weights[i]
+		if w.get("id") != ref["id"] or not is_equal_approx(float(w.get("mass_kg",0.0))*1000.0, original[i]):
+			return
+		if not _arr_to_vec3(w.get("position"),Vector3.ZERO).is_equal_approx(_arr_to_vec3(ref["position"],Vector3.ZERO)):
+			return
+	for i in original.size():
+		ballast_weights[i]["mass_kg"] = stock.ballast_weights[i]["mass_kg"]
+		ballast_weights[i]["label"] = stock.ballast_weights[i]["label"]
+
+
+static func _matches_motor_rating(t: Dictionary, rating: Array) -> bool:
+	return (is_equal_approx(float(t.get("max_thrust_fwd_kgf",0)),rating[0])
+		and is_equal_approx(float(t.get("max_thrust_rev_kgf",0)),rating[1])
+		and is_equal_approx(float(t.get("max_current_a",0)),rating[2]))
+
+
+static func _apply_motor_rating(t: Dictionary, model: String) -> void:
+	var spec: Dictionary = THRUSTER_LIBRARY[model]
+	t["model"] = model
+	t["max_thrust_fwd_kgf"] = spec["fwd_kgf"]
+	t["max_thrust_rev_kgf"] = spec["rev_kgf"]
+	t["max_current_a"] = spec["max_a"]
+	t["exit_vel_mps"] = spec["exit_vel"]
+
+
 static func from_dict(d: Dictionary) -> ROVConfig:
 	var cfg := ROVConfig.new()
 	cfg.design_name = str(d.get("design_name", cfg.design_name))
 	cfg.variant_id = str(d.get("variant_id", "bluerov2_std"))
+	cfg.akin_quad = cfg.variant_id == "akin6" and bool(d.get("akin_quad", false))
 	cfg.chassis_type = str(d.get("chassis_type", "heavy_work" if cfg.variant_id == "bluerov2_heavy" else "open_frame"))
 	cfg.cad_file_path = str(d.get("cad_file_path", ""))
+	cfg.custom_design_path = str(d.get("custom_design_path", ""))
+	cfg.saved_timestamp = int(d.get("saved_timestamp", 0))
 	cfg.unit_scale = float(d.get("unit_scale", -1.0))
 	cfg.detected_unit_scale = float(d.get("detected_unit_scale", 1.0))
 	cfg.z_up_to_y_up = bool(d.get("z_up_to_y_up", false))
@@ -1066,7 +1365,21 @@ static func from_dict(d: Dictionary) -> ROVConfig:
 
 	var opt_v: Variant = d.get("cad_optimization", null)
 	if opt_v is Dictionary:
-		cfg.cad_optimization.merge((opt_v as Dictionary).duplicate(true), true)
+		var opt_d := opt_v as Dictionary
+		cfg.cad_optimization.merge(opt_d.duplicate(true), true)
+		# Preserve legacy v3 .rov.json visual mode when older files lack explicit v4 GLB-swap keys
+		if not opt_d.is_empty():
+			if not opt_d.has("replace_thrusters_with_glb"):
+				cfg.cad_optimization["replace_thrusters_with_glb"] = false
+			if not opt_d.has("replace_enclosure_with_glb"):
+				cfg.cad_optimization["replace_enclosure_with_glb"] = false
+
+	cfg.cad_enclosures.clear()
+	var ce_v: Variant = d.get("cad_enclosures", [])
+	if ce_v is Array:
+		for item in ce_v:
+			if item is Dictionary:
+				cfg.cad_enclosures.append((item as Dictionary).duplicate(true))
 
 	cfg.thruster_clusters.clear()
 	var cl_v: Variant = d.get("thruster_clusters", [])
@@ -1104,6 +1417,7 @@ static func from_dict(d: Dictionary) -> ROVConfig:
 	cfg.has_dvl = bool(d.get("has_dvl", false))
 	var has_mod_key: bool = d.has("foam_blocks") or d.has("enclosure")
 	cfg.use_modular_hydrostatics = bool(d.get("use_modular_hydrostatics", has_mod_key))
+	cfg.manual_hydrostatic_override = bool(d.get("manual_hydrostatic_override", false))
 	cfg.auto_balance_on_equip = bool(d.get("auto_balance_on_equip", false))
 	cfg.tether_type = str(d.get("tether_type", "neutral"))
 
@@ -1134,9 +1448,16 @@ static func from_dict(d: Dictionary) -> ROVConfig:
 	var acc_v: Variant = d.get("accessories", null)
 	if acc_v is Dictionary and not (acc_v as Dictionary).is_empty():
 		var ad := (acc_v as Dictionary).duplicate(true)
-		cfg.accessories.merge(ad, true)
+		cfg.accessories.merge(ad.duplicate(true), true)
 		if not ad.has("front_tool"):
 			cfg.accessories["front_tool"] = str(ad.get("gripper_type", "none"))
+		else:
+			var ft_raw: String = str(ad.get("front_tool", "none"))
+			if ft_raw == "none":
+				cfg.accessories["gripper_type"] = "none"
+				cfg.has_gripper = false
+			elif not ad.has("gripper_type"):
+				cfg.accessories["gripper_type"] = "heavy_arm_5dof" if ft_raw == "heavy_arm_5dof" else "newton"
 	else:
 		var gt_m: String = "newton" if cfg.has_gripper else "none"
 		cfg.accessories["gripper_type"] = gt_m
@@ -1161,6 +1482,7 @@ static func from_dict(d: Dictionary) -> ROVConfig:
 	cfg.battery_capacity_ah = max(1.0, float(d.get("battery_capacity_ah", cfg.battery_capacity_ah)))
 	cfg.battery_voltage_nominal = max(6.0, float(d.get("battery_voltage_nominal", cfg.battery_voltage_nominal)))
 	cfg.tether_enabled = bool(d.get("tether_enabled", true))
+	cfg.custom_tether_length_m = maxf(0.0, float(d.get("custom_tether_length_m", 0.0)))
 
 	var pid_raw: Variant = d.get("pid_gains", null)
 	if pid_raw is Dictionary:
@@ -1172,6 +1494,17 @@ static func from_dict(d: Dictionary) -> ROVConfig:
 		for item in th_raw:
 			if item is Dictionary:
 				cfg.thrusters.append((item as Dictionary).duplicate(true))
+
+	if int(d.get("motor_catalog", 1)) < 2:
+		cfg._upgrade_stock_motors()
+		for t in cfg.thrusters:
+			if t.get("model") == "MITRAS" and _matches_motor_rating(t,[6.2,4.8,28.0]):
+				_apply_motor_rating(t, "MITRAS")
+			elif t.get("model") == "UTRAS" and _matches_motor_rating(t,[5.6,4.4,26.0]):
+				_apply_motor_rating(t, "UTRAS")
+		if cfg.akin_quad and is_equal_approx(float(cfg.battery.get("current_limit_a",0)),150.0):
+			cfg.battery["current_limit_a"] = 200.0
+			cfg.battery["internal_resistance_ohm"] = 0.008
 
 	cfg.cameras.clear()
 	var cam_raw: Variant = d.get("cameras", [])
@@ -1190,7 +1523,7 @@ static func from_dict(d: Dictionary) -> ROVConfig:
 	if cfg.cameras.is_empty() and cfg.lights.is_empty():
 		cfg.add_default_camera_and_lights(cfg.hull_size_hint)
 
-	if cfg.use_modular_hydrostatics:
+	if not cfg.manual_hydrostatic_override and cfg.use_modular_hydrostatics:
 		cfg.sync_assembly_hydrostatics()
 
 	return cfg
@@ -1220,8 +1553,56 @@ static func load_from_file(path: String) -> ROVConfig:
 	return null
 
 
+static func sanitize_design_slug(raw_name: String) -> String:
+	var s: String = raw_name.strip_edges().to_lower()
+	var tr_map := {
+		"ç": "c", "ğ": "g", "ı": "i", "İ": "i", "ö": "o", "ş": "s", "ü": "u",
+		"Ç": "c", "Ğ": "g", "Ö": "o", "Ş": "s", "Ü": "u",
+	}
+	for k in tr_map.keys():
+		s = s.replace(k, str(tr_map[k]))
+	var out: String = ""
+	for i in range(s.length()):
+		var ch: String = s.substr(i, 1)
+		var code: int = ch.unicode_at(0)
+		if (code >= 97 and code <= 122) or (code >= 48 and code <= 57):
+			out += ch
+		elif ch == " " or ch == "-" or ch == "_" or ch == ".":
+			if not out.ends_with("_") and not out.is_empty():
+				out += "_"
+	out = out.trim_suffix("_")
+	if out.is_empty():
+		out = "custom_rov"
+	return out.left(48)
+
+
+static func save_custom_vehicle_to_library(cfg: ROVConfig) -> String:
+	## Persists a custom/CAD vehicle permanently into user://designs/<slug>.rov.json
+	## so it remains selectable alongside built-in ROVs across sessions.
+	if cfg == null:
+		return ""
+	var target_path: String = cfg.custom_design_path
+	if target_path.is_empty() or not target_path.begins_with("user://designs/"):
+		var slug: String = sanitize_design_slug(cfg.design_name)
+		target_path = "user://designs/%s.rov.json" % slug
+	cfg.custom_design_path = target_path
+	cfg.saved_timestamp = int(Time.get_unix_time_from_system())
+	var err: Error = cfg.save_to_file(target_path)
+	return target_path if err == OK else ""
+
+
+static func delete_garage_design(path: String) -> bool:
+	if path.is_empty() or not path.begins_with("user://designs/"):
+		return false
+	var abs_p: String = ProjectSettings.globalize_path(path)
+	if not FileAccess.file_exists(abs_p):
+		return false
+	return DirAccess.remove_absolute(abs_p) == OK
+
+
 static func discover_garage_designs() -> Array[Dictionary]:
 	## Scans user://designs/ and res://designs/ for saved .rov.json custom vehicles ("Araç Garajım").
+	## Sorted newest-first so the most recently added custom vehicle appears at the top!
 	var out: Array[Dictionary] = []
 	var seen_paths: Dictionary = {}
 	for root_dir in ["user://designs", "res://designs"]:
@@ -1241,17 +1622,25 @@ static func discover_garage_designs() -> Array[Dictionary]:
 					seen_paths[abs_p] = true
 					var cfg: ROVConfig = load_from_file(full_p)
 					if cfg != null:
+						cfg.custom_design_path = full_p
 						var has_sw: bool = not (cfg.ardusub_software.get("motor_matrix_nx6", []) as Array).is_empty()
+						var ts_val: int = cfg.saved_timestamp if cfg.saved_timestamp > 0 else int(FileAccess.get_modified_time(abs_p))
 						out.append({
 							"path": full_p,
 							"design_name": cfg.design_name,
 							"thruster_count": cfg.thrusters.size(),
 							"dry_mass_kg": cfg.dry_mass_kg,
 							"has_cad": not cfg.cad_file_path.is_empty(),
+							"cad_file_path": cfg.cad_file_path,
 							"has_ardusub": has_sw,
 							"mixer_mode": str(cfg.ardusub_software.get("mixer_mode", "auto_rpi")),
+							"saved_timestamp": ts_val,
+							"deletable": full_p.begins_with("user://designs/"),
 							"config": cfg,
 						})
 			fname = da.get_next()
 		da.list_dir_end()
+	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return int(a.get("saved_timestamp", 0)) > int(b.get("saved_timestamp", 0))
+	)
 	return out

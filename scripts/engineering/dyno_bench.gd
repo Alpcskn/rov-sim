@@ -20,34 +20,100 @@ static func run_full_benchmark(config: ROVConfig) -> Dictionary:
 	var step_resp: Dictionary = _bench_depth_step_response(config, bollard)
 	var fault_matrix: Array[Dictionary] = _bench_fault_resilience(config)
 
-	# Composite Engineering Readiness Score (0 - 100)
+	var max_thrust_n: float = maxf(
+		maxf(float(bollard["surge_fwd_n"]), float(bollard["surge_rev_n"])),
+		maxf(float(bollard["sway_n"]), maxf(float(bollard["heave_up_n"]), float(bollard["heave_down_n"])))
+	)
+	var failure_reason: String = ""
 	var score: float = 0.0
-	if bool(hydro["is_stable"]):
-		score += 25.0
-	if absf(float(hydro["net_buoyancy_kgf"])) <= 0.6:
-		score += 10.0
-	elif absf(float(hydro["net_buoyancy_kgf"])) <= 1.2:
-		score += 6.0
-	score += clampf(float(auth["controllability_pct"]) * 0.25, 0.0, 25.0)
-	score += clampf(float(polar["top_speed_surge_mps"]) / 2.2 * 15.0, 0.0, 15.0)
-	score += clampf(float(polar["cruise_endurance_min"]) / 60.0 * 10.0, 0.0, 10.0)
+	var grade: String = "F"
 	var avg_fault_surv: float = 0.0
 	for fm in fault_matrix:
 		avg_fault_surv += float(fm["survival_pct"])
 	if fault_matrix.size() > 0:
 		avg_fault_surv /= float(fault_matrix.size())
-	score += clampf(avg_fault_surv * 0.15, 0.0, 15.0)
 
-	var grade: String = "C"
-	if score >= 88.0: grade = "S"
-	elif score >= 75.0: grade = "A"
-	elif score >= 60.0: grade = "B"
-	elif score < 40.0: grade = "F"
+	if max_thrust_n < 1.0:
+		polar["top_speed_surge_mps"] = 0.0
+		polar["top_speed_surge_knots"] = 0.0
+		polar["top_speed_sway_mps"] = 0.0
+		polar["top_speed_heave_mps"] = 0.0
+		polar["max_current_hold_mps"] = 0.0
+		polar["best_cruise_mps"] = 0.0
+		polar["cruise_endurance_min"] = 0.0
+		polar["full_throttle_min"] = 0.0
+		polar["max_range_m"] = 0.0
+		score = 0.0
+		grade = "F"
+		failure_reason = "İtki Yok / Ölü Araç (max_thrust < 1.0 N)"
+	else:
+		# Composite Engineering Readiness Score (0 - 100)
+		var net_kgf: float = float(hydro["net_buoyancy_kgf"])
+		var abs_net: float = absf(net_kgf)
+		var abs_pitch: float = absf(float(hydro.get("static_pitch_deg", 0.0)))
+		var abs_roll: float = absf(float(hydro.get("static_roll_deg", 0.0)))
+		var is_hydro_stable: bool = bool(hydro["is_stable"]) and (not bool(roll_decay["capsized"]))
+
+		if is_hydro_stable:
+			score += 25.0
+		if abs_net <= 0.5:
+			score += 10.0
+		elif abs_net <= 1.0:
+			score += 5.0
+		score += clampf(float(auth["controllability_pct"]) * 0.25, 0.0, 25.0)
+		score += clampf(float(polar["top_speed_surge_mps"]) / 2.2 * 15.0, 0.0, 15.0)
+		score += clampf(float(polar["cruise_endurance_min"]) / 60.0 * 10.0, 0.0, 10.0)
+		score += clampf(avg_fault_surv * 0.15, 0.0, 15.0)
+
+		# Heavy honesty penalties for severe buoyancy/trim defects (AX-14 / #78)
+		var reasons: PackedStringArray = []
+		var cap_f: bool = false
+		var cap_c: bool = false
+		if not is_hydro_stable:
+			score = minf(score, 35.0)
+			cap_f = true
+			reasons.append("Hidrostatik kararsızlık / alabora")
+		if abs_net > 0.5:
+			score -= clampf((abs_net - 0.5) * 18.0, 8.0, 35.0)
+			cap_c = true
+			reasons.append("Aşırı net yüzdürme (%+.2f kgf)" % net_kgf)
+			if abs_net > 2.0:
+				cap_f = true
+		if abs_pitch > 10.0:
+			score -= clampf((abs_pitch - 10.0) * 0.85, 10.0, 35.0)
+			cap_c = true
+			reasons.append("Aşırı statik pitch (%.1f°)" % float(hydro.get("static_pitch_deg", 0.0)))
+			if abs_pitch > 25.0:
+				cap_f = true
+		if abs_roll > 5.0:
+			score -= clampf((abs_roll - 5.0) * 1.40, 10.0, 35.0)
+			cap_c = true
+			reasons.append("Aşırı statik roll (%.1f°)" % float(hydro.get("static_roll_deg", 0.0)))
+			if abs_roll > 15.0:
+				cap_f = true
+		if not bool(roll_decay["stable"]):
+			cap_c = true
+			if reasons.is_empty():
+				reasons.append("Yalpa salınım testi başarısız (%.1f°)" % float(roll_decay["final_roll_deg"]))
+
+		score = clampf(score, 0.0, 100.0)
+		if cap_f:
+			score = minf(score, 39.0)
+		elif cap_c:
+			score = minf(score, 59.0)
+
+		grade = "C"
+		if score >= 88.0: grade = "S"
+		elif score >= 75.0: grade = "A"
+		elif score >= 60.0: grade = "B"
+		elif score < 40.0: grade = "F"
+		failure_reason = "; ".join(reasons)
 
 	return {
 		"design_name": config.design_name,
 		"score": clampf(score, 0.0, 100.0),
 		"grade": grade,
+		"failure_reason": failure_reason,
 		"hydrostatics": hydro,
 		"authority": auth,
 		"bollard": bollard,
@@ -199,6 +265,8 @@ static func _bench_roll_free_decay(config: ROVConfig, hydro: Dictionary) -> Dict
 	iz = maxf(0.05, iz)
 
 	var buoy_n: float = float(hydro["buoyancy_n"])
+	var bg_vec: Vector3 = hydro.get("bg_vector", config.cob_offset - config.cog_offset) as Vector3
+	var bg_x: float = bg_vec.x
 	var bg_y: float = float(hydro["bg_y_m"])
 	var d_ang: float = maxf(0.4, config.drag_angular.z)
 
@@ -212,7 +280,9 @@ static func _bench_roll_free_decay(config: ROVConfig, hydro: Dictionary) -> Dict
 		var t: float = float(step_i) * dt
 		if step_i % 4 == 0:
 			samples.append(Vector2(t, rad_to_deg(phi)))
-		var tau_rest: float = -buoy_n * bg_y * sin(phi)
+		# Exact right-handed Z-roll restoring torque: (r_rot x [0, buoy_n, 0]).z = -buoy_n * (bg_y*sin(phi) - bg_x*cos(phi))
+		# Equilibrium tan(phi) = bg_x / bg_y matches hydrostatic_assembly static_roll_deg!
+		var tau_rest: float = -buoy_n * (bg_y * sin(phi) - bg_x * cos(phi))
 		var tau_damp: float = -omega * (d_ang * 1.5 + d_ang * 2.5 * absf(omega))
 		var alpha: float = (tau_rest + tau_damp) / iz
 		omega += alpha * dt
@@ -227,14 +297,16 @@ static func _bench_roll_free_decay(config: ROVConfig, hydro: Dictionary) -> Dict
 	if zero_crossings.size() >= 2:
 		nat_period_s = (zero_crossings[1] - zero_crossings[0]) * 2.0
 	var final_deg: float = absf(rad_to_deg(phi))
+	var static_roll_abs: float = absf(float(hydro.get("static_roll_deg", 0.0)))
 	var capsized: bool = final_deg > 70.0 or max_abs_deg > 85.0
 
 	return {
 		"samples": samples,
 		"natural_period_s": nat_period_s,
 		"final_roll_deg": final_deg,
+		"signed_final_roll_deg": rad_to_deg(phi),
 		"capsized": capsized,
-		"stable": (not capsized and final_deg < 6.0),
+		"stable": (not capsized and final_deg < 6.0 and static_roll_abs <= 5.0),
 	}
 
 
